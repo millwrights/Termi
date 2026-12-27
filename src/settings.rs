@@ -87,6 +87,9 @@ const SF_MONO_REGULAR: &str =
 const SF_MONO_BOLD: &str =
     "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts/SF-Mono-Bold.otf";
 
+/// Row index of the font choice, which opens the picker on Enter.
+pub const FONT_ROW: usize = 2;
+
 /// (key, label). Add a field, a row here and an arm in `get`/`set`/`step` to add an option.
 const ROWS: &[(&str, &str)] = &[
     (
@@ -181,14 +184,25 @@ impl Settings {
         }
     }
 
+    /// Built-in choices first, then every installed family, sorted.
+    pub fn font_choices() -> Vec<String> {
+        let mut list: Vec<String> = FONTS
+            .iter()
+            .filter(|(_, f)| f.is_none_or(|(r, _, _, _)| std::path::Path::new(r).exists()))
+            .map(|(n, _)| n.to_string())
+            .collect();
+        for name in crate::fonts::families() {
+            if !list.contains(&name) {
+                list.push(name);
+            }
+        }
+        list
+    }
+
     /// What ← → cycle through, for rows that pick from a list.
     fn options(row: usize) -> Vec<String> {
         match row {
-            2 => FONTS
-                .iter()
-                .filter(|(_, f)| f.is_none_or(|(r, _, _, _)| std::path::Path::new(r).exists()))
-                .map(|(n, _)| n.to_string())
-                .collect(),
+            2 => Settings::font_choices(),
             3 => term::THEMES.iter().map(|t| t.name.into()).collect(),
             4 => std::iter::once(String::new())
                 .chain(shells(

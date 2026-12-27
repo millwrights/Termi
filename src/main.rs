@@ -7,6 +7,7 @@ mod companion;
 #[cfg(target_os = "macos")]
 mod crt;
 mod editor;
+mod fonts;
 mod glass;
 mod keys;
 mod markdown;
@@ -83,6 +84,8 @@ struct App {
     /// The settings screen shows its Shortcuts tab (Tab switches tabs).
     settings_on_shortcuts: bool,
     shortcut_view: keys::View,
+    /// Open while choosing a font from every installed family.
+    font_picker: Option<fonts::Picker>,
     /// Some(draft name) while renaming the active tab.
     renaming: Option<String>,
     /// Tab id of the pane being ⌘-dragged.
@@ -131,7 +134,7 @@ impl App {
             settings,
             settings_open: None,
             settings_on_shortcuts: false,
-            shortcut_view: Default::default(),
+            shortcut_view: Default::default(), font_picker: None,
             renaming: None,
             pane_drag: None,
             lights: None,
@@ -589,13 +592,20 @@ fn install_fonts_at(ctx: &egui::Context, name: &str, system_tab: bool) {
             })
         })
     };
-    if let Some((_, Some((r, ri, b, bi)))) = settings::FONTS.iter().find(|(n, _)| *n == name) {
-        if let (Some(r), Some(b)) = (file(r, *ri), file(b, *bi)) {
-            defs.font_data.insert("user".into(), r);
-            defs.font_data.insert("user-bold".into(), b);
-            mono.insert(0, "user".into());
-            bold.insert(0, "user-bold".into());
-        }
+    // Built-in choices read their files. Any other name is an installed family.
+    let user = match settings::FONTS.iter().find(|(n, _)| *n == name) {
+        Some((_, Some((r, ri, b, bi)))) => file(r, *ri).zip(file(b, *bi)),
+        Some((_, None)) => None,
+        None => fonts::load(name).map(|[(r, ri), (b, bi)]| {
+            let font = |bytes: Vec<u8>, index| Arc::new(egui::FontData { index, ..egui::FontData::from_owned(bytes) });
+            (font(r, ri), font(b, bi))
+        }),
+    };
+    if let Some((r, b)) = user {
+        defs.font_data.insert("user".into(), r);
+        defs.font_data.insert("user-bold".into(), b);
+        mono.insert(0, "user".into());
+        bold.insert(0, "user-bold".into());
     }
     // Everything is monospace: it's a terminal.
     for fam in [FontFamily::Monospace, FontFamily::Proportional] {
@@ -960,8 +970,30 @@ impl eframe::App for App {
                     self.shortcut_view.recording = false;
                     self.shortcut_view.message.clear();
                 }
+                // Enter on the font row opens the picker over every installed font.
+                if self.font_picker.is_none()
+                    && !self.settings_on_shortcuts
+                    && *cursor == settings::FONT_ROW
+                    && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+                {
+                    let choices = settings::Settings::font_choices();
+                    self.font_picker = Some(fonts::Picker::new(choices, &self.settings.font));
+                }
                 let before = self.settings.clone();
-                let open = if self.settings_on_shortcuts {
+                let open = if let Some(picker) = &mut self.font_picker {
+                    match picker.show(ui, &font, &self.settings.font) {
+                        fonts::Pick::Open => true,
+                        fonts::Pick::Chose(name) => {
+                            self.settings.font = name;
+                            self.font_picker = None;
+                            true
+                        }
+                        fonts::Pick::Cancel => {
+                            self.font_picker = None;
+                            true
+                        }
+                    }
+                } else if self.settings_on_shortcuts {
                     keys::show(ui, &font, &mut self.settings.keys, &mut self.shortcut_view)
                 } else {
                     self.settings.show(ui, &font, cursor)
@@ -2128,7 +2160,7 @@ mod tests {
             settings: Default::default(),
             settings_open: None,
             settings_on_shortcuts: false,
-            shortcut_view: Default::default(),
+            shortcut_view: Default::default(), font_picker: None,
             renaming: None,
             pane_drag: None,
             lights: None,
@@ -2555,7 +2587,7 @@ mod tests {
             tabs: Vec::new(), active: 0, screens: Vec::new(), next_id: 1, board: Default::default(),
             tree: Default::default(), show_tree: false, tree_focus: false, editor: None,
             settings: settings::Settings { crt: true, glass: "off".into(), glass_opacity: 1.0, resume: Some(true), ..Default::default() },
-            settings_open: Some(5), settings_on_shortcuts: false, shortcut_view: Default::default(), renaming: None, pane_drag: None, lights: None,
+            settings_open: Some(5), settings_on_shortcuts: false, shortcut_view: Default::default(), font_picker: None, renaming: None, pane_drag: None, lights: None,
             blur: None, companion: None, scroll_acc: 0.0, last_poll: Instant::now(),
             welcome: 0, session_saved: String::new(),
         };

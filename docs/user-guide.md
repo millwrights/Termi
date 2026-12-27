@@ -91,6 +91,10 @@ Preview renders headings, emphasis, lists, links, fenced code, tables and read-o
 
 Web links open in your browser. Relative Markdown links open in Termi, starting at the top of the file. File navigation, including the tree, blocks while edits are unsaved. Save, then select the destination again; or press Esc twice to discard and close first.
 
+## Fonts
+
+Any font installed on your Mac can be the terminal font. Open ⌘, and move to `font`, then press Enter. Type part of the name to filter, ↑↓ to move, Enter to choose, esc to cancel. Fonts are found in `/System/Library/Fonts`, `/Library/Fonts` and `~/Library/Fonts`. Meslo stays as the fallback for icons, and the built-in choices stay at the top of the list.
+
 ## Agents
 
 claude, codex, grok, and cursor-agent are detected from the tab's foreground process. Each one gets its own mascot.
