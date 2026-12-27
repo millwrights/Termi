@@ -168,8 +168,86 @@ pub fn shell_quote(path: &str) -> String {
 
 pub static AGENTS: [&dyn Agent; 4] = [&Claude, &Codex, &Grok, &Cursor];
 
+const BUILT_IN: [&str; 4] = ["claude", "codex", "grok", "cursor"];
+
+/// An in-house CLI from `~/.config/termi/agents`. Matches its executable name exactly.
+/// Its state comes from the bottom of the screen, plus hooks through `$TERMI_STATE_DIR`.
+pub struct Custom {
+    label: &'static str,
+}
+
+impl Agent for Custom {
+    fn name(&self) -> &'static str { self.label }
+    fn color(&self) -> [u8; 3] { [0xb4, 0xb4, 0xb4] }
+    fn matches(&self, cmd: &str) -> bool { runs_exact(cmd, self.label) }
+    fn busy_marks(&self) -> &'static [&'static str] { &["esc to interrupt", "ctrl+c to stop"] }
+    fn ask_marks(&self) -> &'static [&'static str] { &["[y/n]", "(y/n)", "do you want to proceed"] }
+    /// Only the last few lines. Old prompts stay in the scrollback after the turn.
+    fn read_screen(&self, screen: &str) -> Option<State> {
+        let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
+        let tail = lines[lines.len().saturating_sub(8)..].join("\n").to_ascii_lowercase();
+        if self.ask_marks().iter().any(|m| tail.contains(m)) {
+            Some(State::NeedsInput)
+        } else if self.busy_marks().iter().any(|m| tail.contains(m)) || screen_spins(&tail) {
+            Some(State::Working)
+        } else {
+            None
+        }
+    }
+}
+
+/// `argv[0]` basename equals `bin`, or a JS runtime runs a script named `bin` or inside a `bin` folder.
+fn runs_exact(cmd: &str, bin: &str) -> bool {
+    let mut argv = cmd.split_whitespace();
+    let exe = argv.next().unwrap_or("").rsplit('/').next().unwrap_or("");
+    match exe {
+        "node" | "bun" | "deno" => argv.next().is_some_and(|script| {
+            let stem = script.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("");
+            stem == bin || script.split('/').any(|part| part == bin)
+        }),
+        _ => exe == bin,
+    }
+}
+
+/// One executable name per line. `#` starts a comment. Built-in names, names with spaces and repeats are skipped.
+pub fn parse_custom(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let name = line.split('#').next().unwrap_or("").trim();
+        let valid = !name.is_empty() && !name.contains(char::is_whitespace) && !BUILT_IN.contains(&name);
+        if valid && !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+static CUSTOM: std::sync::OnceLock<Vec<&'static dyn Agent>> = std::sync::OnceLock::new();
+
+/// Call once at startup. Later edits to the file take effect after a restart.
+pub fn load_custom(text: &str) {
+    let list = parse_custom(text)
+        .into_iter()
+        .map(|name| {
+            let label: &'static str = Box::leak(name.into_boxed_str());
+            let agent: &'static dyn Agent = Box::leak(Box::new(Custom { label }));
+            agent
+        })
+        .collect();
+    let _ = CUSTOM.set(list);
+}
+
+pub fn config_path() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config/termi/agents"))
+}
+
 pub fn detect(cmd: &str) -> Option<&'static dyn Agent> {
-    AGENTS.iter().copied().find(|a| a.matches(cmd))
+    detect_with(cmd, CUSTOM.get().map_or(&[], |v| v.as_slice()))
+}
+
+/// Built-in agents first, then the in-house ones.
+pub fn detect_with(cmd: &str, extra: &[&'static dyn Agent]) -> Option<&'static dyn Agent> {
+    AGENTS.iter().copied().chain(extra.iter().copied()).find(|a| a.matches(cmd))
 }
 
 /// Hook fallback: any agent hook may write idle|working|input to $TERMI_STATE_DIR/$TERMI_TAB.
@@ -218,6 +296,35 @@ mod tests {
         assert_eq!(resolve(codex, "› still typing working here\n? for shortcuts", tab), State::Idle);
         assert_eq!(resolve(codex, "• Thinking (2s · esc to interrupt)\n›\n? for shortcuts", tab), State::Working);
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn in_house_agents_match_their_exact_name() {
+        let mytool: &'static dyn Agent = Box::leak(Box::new(Custom { label: "mytool" }));
+        let extra = [mytool];
+        assert_eq!(detect_with("mytool --serve", &extra).unwrap().name(), "mytool");
+        assert_eq!(detect_with("/opt/acme/bin/mytool", &extra).unwrap().name(), "mytool");
+        assert_eq!(detect_with("node /opt/tools/mytool/index.js", &extra).unwrap().name(), "mytool");
+        assert!(detect_with("mytool-dev", &extra).is_none());
+        assert!(detect_with("vim mytool", &extra).is_none());
+        assert_eq!(detect_with("claude", &extra).unwrap().name(), "claude");
+    }
+
+    #[test]
+    fn custom_list_skips_built_ins_spaces_and_repeats() {
+        let text = "# in-house\nmytool\n  acme-cli  # internal\nclaude\nbad name\nmytool\n\n";
+        assert_eq!(parse_custom(text), ["mytool", "acme-cli"]);
+        assert!(parse_custom("").is_empty());
+    }
+
+    #[test]
+    fn custom_reads_the_tail_only() {
+        let mytool = Custom { label: "mytool" };
+        let old = "[y/n] earlier question\n".to_string() + &"output\n".repeat(10);
+        assert_eq!(mytool.read_screen(&old), None);
+        assert_eq!(mytool.read_screen("ok\nProceed? (y/n)"), Some(State::NeedsInput));
+        assert_eq!(mytool.read_screen("step 2\nesc to interrupt"), Some(State::Working));
+        assert_eq!(mytool.read_screen("⠋ building"), Some(State::Working));
     }
 
     #[test]

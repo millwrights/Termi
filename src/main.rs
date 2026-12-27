@@ -36,6 +36,7 @@ use term::{Cell, Fonts, Tab, background, foreground};
 fn main() -> eframe::Result {
     alacritty_terminal::tty::setup_env();
     let _ = std::fs::create_dir_all(agent::state_dir());
+    agent::load_custom(&agent::config_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default());
     let viewport = egui::ViewportBuilder::default()
         .with_title("Termi")
         .with_transparent(true)

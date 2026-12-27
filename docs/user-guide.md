@@ -95,6 +95,16 @@ Web links open in your browser. Relative Markdown links open in Termi, starting 
 
 claude, codex, grok, and cursor-agent are detected from the tab's foreground process. Each one gets its own mascot.
 
+Your own CLIs can be detected too. List their executable names in `~/.config/termi/agents`, one per line. `#` starts a comment:
+
+```
+# in-house tools
+mytool
+acme-cli
+```
+
+A name matches the tab's foreground command exactly, so `mytool --serve` matches and `mytool-dev` does not. Built-in names are ignored. Restart Termi after editing the file. In-house agents get a chip and show in agent sessions. They have no mascot. Their state comes from the bottom eight lines of the screen (`[y/n]` or `Do you want to proceed` means input needed, `esc to interrupt` or a spinner means working). Use the hook fallback above for exact state.
+
 Agent state is read from the screen. Hooks are a fallback: any hook can write `idle`, `working`, or `input` to `$TERMI_STATE_DIR/$TERMI_TAB`.
 
 Claude Code example (`~/.claude/settings.json`):
