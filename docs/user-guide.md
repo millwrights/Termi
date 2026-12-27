@@ -24,6 +24,8 @@ Agent notifications use Termi's name and icon. macOS asks for permission when Te
 | Key | Action |
 |-----|--------|
 | ⌘T / ⌘W | new / close tab |
+| ⌘D / ⌘⇧D | split right / split down (new shell beside or below the active pane) |
+| ⌘\ / ⌘⇧\ | split side by side / stacked (same as ⌘D / ⌘⇧D) |
 | ⌘1…⌘9 | jump to tab (the top bar shows them) |
 | ⌘B | file tree. Click a file to open it (in nvim when installed, see below), drag it onto the terminal to insert `@path` |
 | ⌘C / ⌘V | copy selection / paste |

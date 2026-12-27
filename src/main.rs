@@ -8,6 +8,7 @@ mod companion;
 mod crt;
 mod editor;
 mod glass;
+mod keys;
 mod markdown;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 use egui::{Color32, FontFamily, FontId, Key, Modifiers, Pos2, Sense, pos2, vec2};
 
 use agent::State;
+use keys::Action;
 use editor::{Editor, Outcome};
 use split::Layout;
 use term::{Cell, Fonts, Tab, background, foreground};
@@ -77,6 +79,9 @@ struct App {
     settings: settings::Settings,
     /// Some(cursor row) while the settings screen is open.
     settings_open: Option<usize>,
+    /// The settings screen shows its Shortcuts tab (Tab switches tabs).
+    settings_on_shortcuts: bool,
+    shortcut_view: keys::View,
     /// Some(draft name) while renaming the active tab.
     renaming: Option<String>,
     /// Tab id of the pane being ⌘-dragged.
@@ -124,6 +129,8 @@ impl App {
             editor: None,
             settings,
             settings_open: None,
+            settings_on_shortcuts: false,
+            shortcut_view: Default::default(),
             renaming: None,
             pane_drag: None,
             lights: None,
@@ -148,7 +155,7 @@ impl App {
         #[cfg(target_os = "macos")]
         {
             notifications::install();
-            menu::install(ctx);
+            menu::install(ctx, &app.settings.keys);
         }
         app
     }
@@ -370,7 +377,7 @@ impl App {
             return;
         }
         let cmd = |k| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
-        if cmd(Key::G) {
+        if self.settings.keys.take(ctx, Action::ToggleBoard) {
             self.board.shown = !self.board.shown;
             self.tree_focus = false;
             if let Some(tab) = self.tabs.get(self.active) {
@@ -378,18 +385,14 @@ impl App {
             }
             self.board.reveal = None;
         }
-        if cmd(Key::R) {
+        if self.settings.keys.take(ctx, Action::RenameTab) {
             self.renaming = Some(self.tabs[self.active].label());
         }
-        // ⌘⇧\ before ⌘\: consume_key ignores extra shift
-        let split = if cmd(Key::Pipe)
-            || ctx
-                .input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash))
-        {
+        let split = if self.settings.keys.take(ctx, Action::SplitDown) {
             Some(Some(false))
-        } else if cmd(Key::Backslash) {
+        } else if self.settings.keys.take(ctx, Action::SplitRight) {
             Some(Some(true))
-        } else if cmd(Key::T) {
+        } else if self.settings.keys.take(ctx, Action::NewTab) {
             Some(None)
         } else {
             None
@@ -398,7 +401,7 @@ impl App {
             let cwd = self.tabs[self.active].cwd.clone();
             self.new_tab(ctx, cwd, split);
         }
-        if cmd(Key::W) {
+        if self.settings.keys.take(ctx, Action::CloseTab) {
             let next = focus_after_close(self.tabs.len(), self.active);
             self.tabs.remove(self.active);
             if let Some(next) = next {
@@ -406,14 +409,15 @@ impl App {
                 self.focus_active(ctx);
             }
         }
-        if cmd(Key::Comma) {
+        if self.settings.keys.take(ctx, Action::Settings) {
             self.settings_open = if self.settings_open.is_some() {
                 None
             } else {
+                self.settings_on_shortcuts = false;
                 Some(0)
             };
         }
-        if cmd(Key::B) {
+        if self.settings.keys.take(ctx, Action::ToggleTree) {
             self.show_tree = !self.show_tree;
             self.tree_focus = self.show_tree;
         }
@@ -452,28 +456,9 @@ fn tab_slot(active: usize, len: usize, split: bool) -> usize {
     }
 }
 
-/// Column per screen, top to bottom in tab-list order. A pane in no screen is its own trailing column.
-fn tab_columns(order: &[u64], screens: &[Layout]) -> Vec<Vec<usize>> {
-    let mut used = vec![false; order.len()];
-    let mut cols = Vec::new();
-    for screen in screens {
-        let mut col = Vec::new();
-        for (i, id) in order.iter().enumerate() {
-            if !used[i] && screen.contains(*id) {
-                used[i] = true;
-                col.push(i);
-            }
-        }
-        if !col.is_empty() {
-            cols.push(col);
-        }
-    }
-    for (i, seen) in used.iter().enumerate() {
-        if !seen {
-            cols.push(vec![i]);
-        }
-    }
-    cols
+/// One chip per tab, left to right in tab-list order. The chip number is the list position.
+fn tab_row(len: usize) -> Vec<Vec<usize>> {
+    (0..len).map(|i| vec![i]).collect()
 }
 
 /// One row is `chip_h + 8`. Each extra row adds `chip_h + 6`.
@@ -707,7 +692,7 @@ impl eframe::App for App {
 
     #[cfg(target_os = "macos")]
     fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
-        raw.events.extend(menu::take());
+        raw.events.extend(menu::take(&self.settings.keys));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -859,10 +844,8 @@ impl eframe::App for App {
         let tab_font = FontId::new(tab_title_size(font.size), FontFamily::Name("tab".into()));
         let metrics = tab_metrics(&ctx, &tab_font);
         let order: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
-        let columns = tab_columns(&order, &self.screens);
-        let rows = columns.iter().map(|c| c.len()).max().unwrap_or(1);
-        let bar_h = stacked_bar_height(rows, metrics.chip_h);
-        // The light band stays one row when a column stacks below it.
+        let columns = tab_row(order.len());
+        let bar_h = stacked_bar_height(1, metrics.chip_h);
         let show = ctx
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| light_hover(p.y, metrics.chip_h));
@@ -971,15 +954,28 @@ impl eframe::App for App {
         let central = egui::CentralPanel::no_frame().show(ui, |ui| {
             if let Some(cursor) = &mut self.settings_open {
                 ui.add_space(4.0);
+                if ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+                    self.settings_on_shortcuts = !self.settings_on_shortcuts;
+                    self.shortcut_view.recording = false;
+                    self.shortcut_view.message.clear();
+                }
                 let before = self.settings.clone();
-                if !self.settings.show(ui, &font, cursor) {
+                let open = if self.settings_on_shortcuts {
+                    keys::show(ui, &font, &mut self.settings.keys, &mut self.shortcut_view)
+                } else {
+                    self.settings.show(ui, &font, cursor)
+                };
+                if !open {
                     self.settings_open = None;
                 }
                 if self.settings != before {
                     apply(&ctx, &self.settings);
                     self.settings.save();
                     #[cfg(target_os = "macos")]
-                    self.configure_crt(&ctx);
+                    {
+                        menu::sync(&self.settings.keys);
+                        self.configure_crt(&ctx);
+                    }
                 }
                 return;
             }
@@ -992,7 +988,7 @@ impl eframe::App for App {
                     .to_string_lossy()
                     .into_owned();
                 ui.add_space(4.0);
-                match ed.show(ui, &font, &shown) {
+                match ed.show(ui, &font, &shown, &self.settings.keys) {
                     Outcome::Stay => {}
                     Outcome::Close => self.editor = None,
                     Outcome::Send(prompt) => {
@@ -1092,9 +1088,9 @@ impl eframe::App for App {
                     }
                 }
             }
+            let divider = mix(background(), foreground(), 0.45);
             for d in screen.dividers(area, snap) {
-                ui.painter()
-                    .line_segment(d, egui::Stroke::new(1.0, Color32::from_gray(70)));
+                ui.painter().line_segment(d, egui::Stroke::new(2.0, divider));
             }
         });
         if central.response.contains_pointer() && ctx.input(|i| i.pointer.any_pressed()) {
@@ -1152,26 +1148,28 @@ impl App {
             paint_board_background(ui.painter_at(area), area, light);
         }
         let canvas = ui.interact(area, ui.id().with("board-canvas"), Sense::click_and_drag());
-        let command = |key| ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, key));
-        let mut add_note = command(Key::N);
-        let mut fit = command(Key::Num0);
+        let mut add_note = self.settings.keys.take(ctx, Action::NewNote);
+        let mut fit = self.settings.keys.take(ctx, Action::FitBoard);
+        let new_note_key = self.settings.keys.primary(Action::NewNote).symbols();
+        let fit_key = self.settings.keys.primary(Action::FitBoard).symbols();
+        let split_key = self.settings.keys.primary(Action::ToggleBoard).symbols();
         canvas.context_menu(|ui| {
             if ui
-                .add(egui::Button::new("New Note").shortcut_text("⌘N"))
+                .add(egui::Button::new("New Note").shortcut_text(new_note_key))
                 .clicked()
             {
                 add_note = true;
                 ui.close();
             }
             if ui
-                .add(egui::Button::new("Fit All").shortcut_text("⌘0"))
+                .add(egui::Button::new("Fit All").shortcut_text(fit_key))
                 .clicked()
             {
                 fit = true;
                 ui.close();
             }
             if ui
-                .add(egui::Button::new("Split View").shortcut_text("⌘G"))
+                .add(egui::Button::new("Split View").shortcut_text(split_key))
                 .clicked()
             {
                 self.board.shown = false;
@@ -1788,7 +1786,7 @@ struct DrawnChip {
     w: f32,
 }
 
-/// Liquid-glass tab columns. Dragging empty glass moves the window. Returns the tab that was clicked.
+/// Liquid-glass tab row. Dragging empty glass moves the window. Returns the tab that was clicked.
 fn tab_strip(
     ui: &mut egui::Ui,
     chips: &[Chip],
@@ -2128,6 +2126,8 @@ mod tests {
             editor: None,
             settings: Default::default(),
             settings_open: None,
+            settings_on_shortcuts: false,
+            shortcut_view: Default::default(),
             renaming: None,
             pane_drag: None,
             lights: None,
@@ -2218,75 +2218,31 @@ mod tests {
     }
 
     #[test]
-    fn split_stacks_under_the_source_and_keeps_the_next_screen() {
+    fn split_lands_next_to_its_source_in_the_row() {
         let mut ids = vec![1, 3];
         ids.insert(tab_slot(0, ids.len(), true), 2);
         assert_eq!(ids, vec![1, 2, 3]);
-        let screens = [Layout::Leaf(1).split(1, 2, true, false), Layout::Leaf(3)];
-        assert_eq!(tab_columns(&ids, &screens), vec![vec![0, 1], vec![2]]);
-
-        ids.insert(tab_slot(0, ids.len(), true), 4);
-        assert_eq!(ids, vec![1, 4, 2, 3]);
-        let screens = [
-            Layout::Leaf(1)
-                .split(1, 2, true, false)
-                .split(1, 4, false, false),
-            Layout::Leaf(3),
-        ];
-        assert_eq!(tab_columns(&ids, &screens), vec![vec![0, 1, 2], vec![3]]);
-
-        ids.insert(tab_slot(2, ids.len(), true), 5);
-        assert_eq!(ids, vec![1, 4, 2, 5, 3]);
-        let screens = [
-            Layout::Leaf(1)
-                .split(1, 2, true, false)
-                .split(1, 4, false, false)
-                .split(2, 5, true, false),
-            Layout::Leaf(3),
-        ];
-        assert_eq!(tab_columns(&ids, &screens), vec![vec![0, 1, 2, 3], vec![4]]);
+        ids.insert(tab_slot(1, ids.len(), true), 4);
+        assert_eq!(ids, vec![1, 2, 4, 3]);
+        assert_eq!(tab_row(ids.len()), vec![vec![0], vec![1], vec![2], vec![3]]);
+        assert!(tab_row(0).is_empty());
     }
 
     #[test]
-    fn drag_keeps_tab_list_order_when_the_tree_changes() {
-        let ids = [1, 2, 3];
-        let layout = Layout::Leaf(1)
-            .split(1, 2, true, false)
-            .split(2, 3, false, false);
-        let moved = layout.clone().moved(3, 1, true, true);
-        let area = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
-        let tree: Vec<u64> = moved
-            .rects(area, (1.0, 1.0))
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        assert_ne!(tree, ids);
-        assert_eq!(tab_columns(&ids, &[moved]), vec![vec![0, 1, 2]]);
-        assert_eq!(tab_columns(&[9], &[]), vec![vec![0]]);
-    }
-
-    #[test]
-    fn stacked_bar_grows_by_a_chip_and_a_gap() {
+    fn bar_is_one_row_of_chip_plus_eight() {
         assert_eq!(stacked_bar_height(1, 20.0), 28.0);
-        assert_eq!(stacked_bar_height(3, 20.0), 80.0);
         assert!(light_hover(27.0, 20.0));
         assert!(!light_hover(28.0, 20.0));
         assert!(!light_hover(40.0, 20.0));
     }
 
     #[test]
-    fn column_pitch_uses_the_widest_chip_and_chips_stay_narrow() {
-        let spots = place_columns(&[vec![0, 1], vec![2]], &[10.0, 30.0, 12.0], 20.0);
+    fn chips_run_left_to_right_with_six_pixel_gaps() {
+        let spots = place_columns(&tab_row(3), &[10.0, 30.0, 12.0], 20.0);
         let spot = |i: usize| spots.iter().find(|s| s.index == i).unwrap();
-        assert_eq!(spot(0).x, 80.0);
-        assert_eq!(spot(0).y, 4.0);
-        assert_eq!(spot(0).w, 10.0);
-        assert_eq!(spot(1).x, 80.0);
-        assert_eq!(spot(1).y, 30.0);
-        assert_eq!(spot(1).w, 30.0);
-        assert_eq!(spot(2).x, 116.0);
-        assert_eq!(spot(2).y, 4.0);
-        assert_eq!(spot(2).w, 12.0);
+        assert_eq!((spot(0).x, spot(0).y, spot(0).w), (80.0, 4.0, 10.0));
+        assert_eq!((spot(1).x, spot(1).y, spot(1).w), (96.0, 4.0, 30.0));
+        assert_eq!((spot(2).x, spot(2).y, spot(2).w), (132.0, 4.0, 12.0));
         let bar = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 80.0));
         assert_eq!(
             cwd_origin(bar, vec2(40.0, 10.0), 20.0),
@@ -2497,7 +2453,7 @@ mod tests {
     }
 
     #[test]
-    fn stacked_columns_put_the_split_under_its_screen() {
+    fn tab_row_snapshot() {
         let _theme = term::THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         term::set_theme("xterm");
         let chip = |label: &str, active: bool| Chip {
@@ -2512,9 +2468,9 @@ mod tests {
             chip("⌘2 bb", false),
             chip("⌘3 c", false),
         ];
-        let columns = vec![vec![0, 1], vec![2]];
+        let columns = tab_row(chips.len());
         let mut h = egui_kittest::Harness::builder()
-            .with_size(vec2(420.0, 90.0))
+            .with_size(vec2(420.0, 60.0))
             .build_ui_state(
                 move |ui, seen: &mut bool| {
                     apply(ui.ctx(), &settings::Settings::default());
@@ -2527,9 +2483,8 @@ mod tests {
                     let mono = FontId::monospace(14.0);
                     let label = FontId::new(tab_title_size(14.0), FontFamily::Name("tab".into()));
                     let metrics = tab_metrics(ui.ctx(), &label);
-                    let rows = columns.iter().map(|c| c.len()).max().unwrap_or(1);
                     egui::Panel::top("tabs")
-                        .exact_size(stacked_bar_height(rows, metrics.chip_h))
+                        .exact_size(stacked_bar_height(1, metrics.chip_h))
                         .show_separator_line(false)
                         .frame(egui::Frame::NONE)
                         .show(ui, |ui| {
@@ -2542,7 +2497,7 @@ mod tests {
                 false,
             );
         h.run();
-        h.snapshot("tab_columns");
+        h.snapshot("tab_row");
         term::set_theme("xterm");
     }
 
@@ -2599,7 +2554,7 @@ mod tests {
             tabs: Vec::new(), active: 0, screens: Vec::new(), next_id: 1, board: Default::default(),
             tree: Default::default(), show_tree: false, tree_focus: false, editor: None,
             settings: settings::Settings { crt: true, glass: "off".into(), glass_opacity: 1.0, resume: Some(true), ..Default::default() },
-            settings_open: Some(5), renaming: None, pane_drag: None, lights: None,
+            settings_open: Some(5), settings_on_shortcuts: false, shortcut_view: Default::default(), renaming: None, pane_drag: None, lights: None,
             blur: None, companion: None, scroll_acc: 0.0, last_poll: Instant::now(),
             welcome: 0, session_saved: String::new(),
         };

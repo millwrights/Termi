@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use egui::{Color32, FontId, Key, Modifiers, RichText};
 
+use crate::keys::{Action, Keymap};
 use crate::term::foreground;
 
 const DIM: Color32 = Color32::from_rgb(0x7f, 0x7f, 0x7f);
@@ -67,23 +68,22 @@ impl Editor {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, font: &FontId, shown_path: &str) -> Outcome {
+    pub fn show(&mut self, ui: &mut egui::Ui, font: &FontId, shown_path: &str, keys: &Keymap) -> Outcome {
         let ctx = ui.ctx().clone();
-        let cmd = |k| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
         let markdown = markdown_path(&self.path);
-        if markdown && cmd(Key::E) { self.preview = !self.preview; }
+        if markdown && keys.take(&ctx, Action::ToggleMarkdown) { self.preview = !self.preview; }
 
-        if cmd(Key::S) {
+        if keys.take(&ctx, Action::SaveFile) {
             self.status = match std::fs::write(&self.path, &self.text) {
                 Ok(()) => { self.saved = self.text.clone(); "saved".into() }
                 Err(e) => format!("save failed: {e}"),
             };
         }
-        if !self.preview && cmd(Key::Quote) {
+        if !self.preview && keys.take(&ctx, Action::AddNote) {
             let existing = self.notes.get(&self.cursor_line).cloned().unwrap_or_default();
             self.draft = Some((self.cursor_line, existing));
         }
-        if cmd(Key::Enter) && !self.notes.is_empty() {
+        if keys.take(&ctx, Action::SendNotes) && !self.notes.is_empty() {
             return Outcome::Send(review(shown_path, &self.text, &self.notes));
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -92,7 +92,7 @@ impl Editor {
                     return Outcome::Close;
                 }
                 self.discard_armed = true;
-                self.status = "unsaved changes — ⌘S to save, esc again to discard".into();
+                self.status = format!("unsaved changes — {} to save, esc again to discard", keys.primary(Action::SaveFile).symbols());
             }
         }
 
@@ -274,7 +274,7 @@ mod tests {
         editor.notes.insert(1, "keep".into());
         editor.preview = false;
         let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, editor: &mut Editor| {
-            editor.show(ui, &FontId::monospace(14.0), "preview.md");
+            editor.show(ui, &FontId::monospace(14.0), "preview.md", &crate::keys::Keymap::default());
         }, editor);
         crate::apply(&h.ctx, &crate::settings::Settings::default());
         h.state_mut().preview = true;

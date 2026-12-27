@@ -1,6 +1,7 @@
 //! Native menu bar and Finder Service. A menu item replays its key into egui
 //! (see `take`), so the shortcut handlers stay the single source of truth.
 
+use std::cell::RefCell;
 use std::ffi::CStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -9,39 +10,54 @@ use std::sync::{Mutex, OnceLock};
 use eframe::egui::{self, Key, Modifiers};
 use objc2::rc::Retained;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem, NSPasteboard, NSUpdateDynamicServices};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSPasteboard, NSUpdateDynamicServices};
 use objc2_foundation::{NSArray, NSBundle, NSObject, NSString, NSURL};
 
-/// (menu, title, key equivalent, egui key). Empty menu = the app menu.
-const ITEMS: &[(&str, &str, &str, Key)] = &[
-    ("", "Settings…", ",", Key::Comma),
-    ("Shell", "New Tab", "t", Key::T),
-    ("Shell", "Split Vertically", "\\", Key::Backslash),
-    ("Shell", "Split Horizontally", "|", Key::Pipe),
-    ("Shell", "Close Tab", "w", Key::W),
-    ("Shell", "Rename Tab", "r", Key::R),
-    ("View", "Toggle Board", "g", Key::G),
-    ("View", "New Board Note", "n", Key::N),
-    ("View", "Fit Board", "0", Key::Num0),
-    ("View", "Toggle Tree", "b", Key::B),
-    ("View", "Focus Tree", "\u{f703}", Key::ArrowRight),
-    ("View", "Unfocus Tree", "\u{f702}", Key::ArrowLeft),
-    ("Editor", "Save", "s", Key::S),
-    ("Editor", "Toggle Markdown Source", "e", Key::E),
-    ("Editor", "Add Note", "'", Key::Quote),
-    ("Editor", "Send Notes", "\r", Key::Enter),
-    ("Tab", "Tab 1", "1", Key::Num1),
-    ("Tab", "Tab 2", "2", Key::Num2),
-    ("Tab", "Tab 3", "3", Key::Num3),
-    ("Tab", "Tab 4", "4", Key::Num4),
-    ("Tab", "Tab 5", "5", Key::Num5),
-    ("Tab", "Tab 6", "6", Key::Num6),
-    ("Tab", "Tab 7", "7", Key::Num7),
-    ("Tab", "Tab 8", "8", Key::Num8),
-    ("Tab", "Tab 9", "9", Key::Num9),
+use crate::keys::{Action, Keymap};
+
+/// What a menu item does: a rebindable action, or a fixed key (tab numbers, tree arrows).
+#[derive(Clone, Copy)]
+enum Pick {
+    Action(Action),
+    Key(Key),
+}
+
+/// (menu, title, fallback key equivalent for fixed keys, pick). Empty menu = the app menu.
+/// Action items get their key equivalent from the keymap; see `sync`.
+const ITEMS: &[(&str, &str, &str, Pick)] = &[
+    ("", "Settings…", ",", Pick::Action(Action::Settings)),
+    ("Shell", "New Tab", "t", Pick::Action(Action::NewTab)),
+    ("Shell", "Split Right", "d", Pick::Action(Action::SplitRight)),
+    ("Shell", "Split Down", "d", Pick::Action(Action::SplitDown)),
+    ("Shell", "Close Tab", "w", Pick::Action(Action::CloseTab)),
+    ("Shell", "Rename Tab", "r", Pick::Action(Action::RenameTab)),
+    ("View", "Toggle Board", "g", Pick::Action(Action::ToggleBoard)),
+    ("View", "New Board Note", "n", Pick::Action(Action::NewNote)),
+    ("View", "Fit Board", "0", Pick::Action(Action::FitBoard)),
+    ("View", "Toggle Tree", "b", Pick::Action(Action::ToggleTree)),
+    ("View", "Focus Tree", "\u{f703}", Pick::Key(Key::ArrowRight)),
+    ("View", "Unfocus Tree", "\u{f702}", Pick::Key(Key::ArrowLeft)),
+    ("Editor", "Save", "s", Pick::Action(Action::SaveFile)),
+    ("Editor", "Toggle Markdown Source", "e", Pick::Action(Action::ToggleMarkdown)),
+    ("Editor", "Add Note", "'", Pick::Action(Action::AddNote)),
+    ("Editor", "Send Notes", "\r", Pick::Action(Action::SendNotes)),
+    ("Tab", "Tab 1", "1", Pick::Key(Key::Num1)),
+    ("Tab", "Tab 2", "2", Pick::Key(Key::Num2)),
+    ("Tab", "Tab 3", "3", Pick::Key(Key::Num3)),
+    ("Tab", "Tab 4", "4", Pick::Key(Key::Num4)),
+    ("Tab", "Tab 5", "5", Pick::Key(Key::Num5)),
+    ("Tab", "Tab 6", "6", Pick::Key(Key::Num6)),
+    ("Tab", "Tab 7", "7", Pick::Key(Key::Num7)),
+    ("Tab", "Tab 8", "8", Pick::Key(Key::Num8)),
+    ("Tab", "Tab 9", "9", Pick::Key(Key::Num9)),
 ];
 
-static PENDING: Mutex<Vec<Key>> = Mutex::new(Vec::new());
+// Menu items for actions, kept so their key equivalents can follow rebinding.
+thread_local! {
+    static ACTION_ITEMS: RefCell<Vec<(Action, Retained<NSMenuItem>)>> = const { RefCell::new(Vec::new()) };
+}
+
+static PENDING: Mutex<Vec<Pick>> = Mutex::new(Vec::new());
 static PATHS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static CTX: OnceLock<egui::Context> = OnceLock::new();
 
@@ -78,19 +94,48 @@ define_class!(
     }
 );
 
+const CMD_FLAG: usize = 1 << 20;
+
+/// Key equivalent and modifier mask for a menu item under this keymap.
+fn equivalent(pick: Pick, fallback: &str, keys: &Keymap) -> (String, NSEventModifierFlags) {
+    match pick {
+        Pick::Action(a) => {
+            let (key, mask) = keys.primary(a).equivalent();
+            (key, NSEventModifierFlags(mask))
+        }
+        Pick::Key(_) => (fallback.into(), NSEventModifierFlags(CMD_FLAG)),
+    }
+}
+
+/// Re-points the action menu items at the current bindings. Call after the keymap changes.
+pub fn sync(keys: &Keymap) {
+    ACTION_ITEMS.with(|items| {
+        for (action, item) in items.borrow().iter() {
+            let (key, mask) = equivalent(Pick::Action(*action), "", keys);
+            item.setKeyEquivalent(&NSString::from_str(&key));
+            item.setKeyEquivalentModifierMask(mask);
+        }
+    });
+}
+
 /// Adds the items to winit's default menu bar. Call once the app has launched.
-pub fn install(ctx: &egui::Context) {
+pub fn install(ctx: &egui::Context, keys: &Keymap) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else { return };
     let _ = CTX.set(ctx.clone());
     let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm), init] };
     let mut menus: Vec<(&str, Retained<NSMenu>)> = Vec::new();
-    for (i, &(menu, title, key, _)) in ITEMS.iter().enumerate() {
+    for (i, &(menu, title, fallback, pick)) in ITEMS.iter().enumerate() {
+        let (key, mask) = equivalent(pick, fallback, keys);
         let item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(sel!(fire:)), &NSString::from_str(key),
+                NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(sel!(fire:)), &NSString::from_str(&key),
             )
         };
+        item.setKeyEquivalentModifierMask(mask);
+        if let Pick::Action(action) = pick {
+            ACTION_ITEMS.with(|items| items.borrow_mut().push((action, item.clone())));
+        }
         unsafe { item.setTarget(Some(&target)) };
         item.setTag(i as isize);
         if menu.is_empty() {
@@ -175,11 +220,25 @@ pub fn take_paths() -> Vec<PathBuf> {
     std::mem::take(&mut *PATHS.lock().unwrap())
 }
 
-/// Menu picks since last frame, as ⌘key press + release.
-pub fn take() -> Vec<egui::Event> {
-    let modifiers = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
-    PENDING.lock().unwrap().drain(..)
-        .flat_map(|key| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }))
+/// Menu picks since last frame, as key press + release. An action replays its current primary binding.
+pub fn take(keys: &Keymap) -> Vec<egui::Event> {
+    let presses: Vec<(Key, Modifiers)> = PENDING
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|pick| match pick {
+            Pick::Action(a) => {
+                let b = keys.primary(a);
+                (b.key, b.modifiers())
+            }
+            Pick::Key(k) => (k, Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE }),
+        })
+        .collect();
+    presses
+        .into_iter()
+        .flat_map(|(key, modifiers)| {
+            [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers })
+        })
         .collect()
 }
 
@@ -227,8 +286,8 @@ mod tests {
 
     #[test]
     fn take_replays_cmd_key_press_and_release() {
-        PENDING.lock().unwrap().extend([Key::T, Key::W]);
-        let got: Vec<(Key, bool, bool)> = take()
+        PENDING.lock().unwrap().extend([Pick::Key(Key::T), Pick::Key(Key::W)]);
+        let got: Vec<(Key, bool, bool)> = take(&Keymap::default())
             .into_iter()
             .map(|e| match e {
                 egui::Event::Key { key, pressed, modifiers, .. } => (key, pressed, modifiers.command && modifiers.mac_cmd),
@@ -236,15 +295,33 @@ mod tests {
             })
             .collect();
         assert_eq!(got, [(Key::T, true, true), (Key::T, false, true), (Key::W, true, true), (Key::W, false, true)]);
-        assert!(take().is_empty());
+        assert!(take(&Keymap::default()).is_empty());
+    }
+
+    #[test]
+    fn menu_replays_the_rebound_key() {
+        let mut keys = Keymap::default();
+        keys.load("shortcut.new_tab", "cmd+shift+x");
+        PENDING.lock().unwrap().push(Pick::Action(Action::NewTab));
+        let got: Vec<(Key, bool, bool)> = take(&keys)
+            .into_iter()
+            .map(|e| match e {
+                egui::Event::Key { key, pressed, modifiers, .. } => (key, pressed, modifiers.shift),
+                _ => panic!("not a key event"),
+            })
+            .collect();
+        assert_eq!(got, [(Key::X, true, true), (Key::X, false, true)]);
     }
 
     #[test]
     fn items_have_unique_shortcuts() {
-        for (i, a) in ITEMS.iter().enumerate() {
-            for b in &ITEMS[i + 1..] {
-                assert!(a.2 != b.2 && a.3 != b.3, "{} and {} share a shortcut", a.1, b.1);
-            }
+        let keys = Keymap::default();
+        let mut seen: Vec<(String, usize)> = Vec::new();
+        for &(_, title, fallback, pick) in ITEMS {
+            let shortcut = equivalent(pick, fallback, &keys);
+            let shortcut = (shortcut.0, shortcut.1.0);
+            assert!(!seen.contains(&shortcut), "{title} shares a shortcut");
+            seen.push(shortcut);
         }
     }
 }

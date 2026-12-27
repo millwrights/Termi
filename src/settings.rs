@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use eframe::egui;
 use egui::{Color32, FontId, Key, Modifiers, RichText};
 
+use crate::keys::Keymap;
 use crate::term::{self, background, foreground};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -29,6 +30,8 @@ pub struct Settings {
     pub resume: Option<bool>,
     /// Where tree files open: "nvim" (when installed) or "termi".
     pub editor: String,
+    /// Overrides for the default shortcuts, stored as `shortcut.<id>=` lines.
+    pub keys: Keymap,
 }
 
 impl Default for Settings {
@@ -49,6 +52,7 @@ impl Default for Settings {
             shell: String::new(),
             resume: None,
             editor: "nvim".into(),
+            keys: Keymap::default(),
         }
     }
 }
@@ -247,6 +251,10 @@ impl Settings {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
+            if k.trim().starts_with("shortcut.") {
+                s.keys.load(k.trim(), v.trim());
+                continue;
+            }
             if let Some(row) = ROWS.iter().position(|(key, _)| *key == k.trim()) {
                 s.set(row, v.trim());
             }
@@ -255,13 +263,15 @@ impl Settings {
     }
 
     pub fn serialize(&self) -> String {
-        ROWS.iter()
+        let rows: String = ROWS
+            .iter()
             .enumerate()
             .filter_map(|(i, (k, _))| {
                 let v = self.get(i);
                 (*k != "resume" || !v.is_empty()).then(|| format!("{k}={v}\n"))
             })
-            .collect()
+            .collect();
+        rows + &self.keys.serialize()
     }
 
     fn path() -> Option<PathBuf> {
@@ -309,7 +319,7 @@ impl Settings {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
         let t = |s: String| RichText::new(s).font(font.clone());
         ui.label(
-            t("── settings ── ↑↓ move · ←→ change · esc close".into())
+            t("── settings ── ↑↓ move · ←→ change · tab shortcuts · esc close".into())
                 .color(Color32::from_gray(127)),
         );
         ui.label(t(String::new()));
@@ -408,6 +418,7 @@ mod tests {
             shell: "/bin/bash".into(),
             resume: Some(true),
             editor: "termi".into(),
+            keys: Keymap::default(),
         };
         assert_eq!(
             s.serialize(),

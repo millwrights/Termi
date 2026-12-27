@@ -90,6 +90,7 @@ Launch Termi, open your shell and run an agent you already use. The [user guide]
 | Shortcut | Action |
 | --- | --- |
 | `⌘T` / `⌘W` | Open or close a tab |
+| `⌘D` / `⌘⇧D` | Split right / split down |
 | `⌘1`–`⌘9` | Jump to a tab |
 | `⌘B` | Toggle the file tree |
 | `⌘,` | Open settings |

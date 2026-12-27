@@ -12,7 +12,7 @@ Small repo: describe purpose, boundaries and validation here. Split only when in
 
 ## Active changes
 
-- [Stacked tab columns](docs/specs/stacked-tab-columns.md)
+- Tab strip: one row in tab-list order. [Stacked tab columns](docs/specs/stacked-tab-columns.md) is superseded.
 
 Completed changes retain durable rationale through ADRs. No automatic deletion.
 

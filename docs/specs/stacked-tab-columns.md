@@ -1,6 +1,6 @@
 # Stacked tab columns
 
-Status: complete
+Status: superseded. The tab strip is one row, left to right, in tab-list order. Column grouping was removed at the user's request. The rest of this spec describes the removed design and is kept for its rationale.
 Domain: tabs
 Owner: Leo
 Related ADRs: none
