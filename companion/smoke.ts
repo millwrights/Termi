@@ -9,6 +9,9 @@ try {
     id: '7', token: '12', agent: 'codex', label: 'API migration', cwd: '/work/api',
     state: 'waiting', done: false, screen: 'Would you like to run the following command?\n\n  $ bun test\n\n› 1. Yes, proceed (y)\n  2. Yes, and do not ask again (p)\n  3. No, and tell Codex what to do differently (esc)',
   }] }));
+  const commands = (agents: number, awake: number) => writeFile(join(directory, 'commands'), JSON.stringify({ agents, awake,
+    keys: { agents: [{ chars: ['j', 'J'], mods: 1 << 20 }], awake: [{ chars: ['k', 'K'], mods: (1 << 20) | (1 << 17) }] } }));
+  await commands(0, 0);
   const permissions = Bun.spawn(['/usr/bin/osascript', '-l', 'JavaScript',
     resolve('companion/generated/companion.js'), directory, String(process.pid), '--preview', '--snapshot', '--self-test-sessions'],
   { stdout: 'inherit', stderr: 'inherit' });
@@ -35,7 +38,7 @@ try {
   await writeFile(join(directory, 'tasks'), 'active 2\n1 working\n2 idle\n');
   const child = Bun.spawn(['/usr/bin/osascript', '-l', 'JavaScript',
     resolve('companion/generated/companion.js'), directory, String(process.pid),
-    '--preview', '--expanded', '--self-test', '--test-agent', '--task-age=3661', `--artwork=${resolve('assets/termi-icon.png')}`],
+    '--preview', '--expanded', '--self-test', '--test-agent', '--task-age=3661'],
   { stdout: 'inherit', stderr: 'inherit' });
   const timeout = setTimeout(() => child.kill(), 15_000);
   const code = await child.exited;
@@ -44,14 +47,26 @@ try {
   console.log(await readFile(join(directory, 'smoke-test'), 'utf8'));
   const focus = JSON.parse(await readFile(join(directory, 'action'), 'utf8'));
   if (focus.kind !== 'focus' || focus.id !== '1') throw new Error('Mascot click missed the running tab');
-  const idle = Bun.spawn(['/usr/bin/osascript', '-l', 'JavaScript',
-    resolve('companion/generated/companion.js'), directory, String(process.pid),
-    '--preview', '--expanded', '--self-test', '--self-test-no-music'], { stdout: 'inherit', stderr: 'inherit' });
-  const idleTimeout = setTimeout(() => idle.kill(), 15_000);
-  const idleCode = await idle.exited;
-  clearTimeout(idleTimeout);
-  if (idleCode !== 0) throw new Error(`Empty playback smoke test exited ${idleCode}`);
-  console.log('empty playback: no music controls, artwork or placeholder');
+  // Shortcuts from Termi: one press opens or starts, the next closes or stops.
+  await commands(1, 1);
+  await rm(join(directory, 'state.json'), { force: true });
+  const shortcuts = Bun.spawn(['/usr/bin/osascript', '-l', 'JavaScript',
+    resolve('companion/generated/companion.js'), directory, String(process.pid), '--preview', '--snapshot'],
+  { stdout: 'inherit', stderr: 'inherit' });
+  try {
+    const reaches = async (on: boolean) => {
+      for (const deadline = Date.now() + 8000; Date.now() < deadline; await Bun.sleep(100)) {
+        const state = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8').catch(() => 'null'));
+        if (state && state.boardVisible === on && Boolean(state.awake) === on && state.awakeRunning === on) return;
+      }
+      throw new Error(`Shortcuts did not turn the agents window and keep awake ${on ? 'on' : 'off'}`);
+    };
+    await reaches(true);
+    await copyFile(join(directory, 'panel.png'), '/private/tmp/termi-companion-awake.png');
+    await commands(2, 2);
+    await reaches(false);
+  } finally { shortcuts.kill(); await shortcuts.exited; }
+  console.log('shortcuts: agents window and keep awake toggle on and off');
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

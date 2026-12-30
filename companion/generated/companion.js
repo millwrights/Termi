@@ -44,38 +44,8 @@
   });
 
   // companion/model.ts
-  var defaultPalette = [[75, 68, 144], [42, 84, 105], [104, 57, 97]];
-  function musicPresentation(track, artwork) {
-    const visible = track?.playing === true;
-    return { visible, artworkVisible: visible && artwork };
-  }
   function startsExpanded(argv) {
     return argv.includes("--expanded");
-  }
-  function selectTrack(tracks, previous) {
-    return tracks.find((t) => t.playing && t.source === previous?.source) ?? tracks.find((t) => t.playing) ?? tracks.find((t) => t.source === previous?.source) ?? tracks[0];
-  }
-  function settlePlayback(tracks, previous) {
-    return tracks === undefined ? previous && { ...previous, playing: false } : selectTrack(tracks, previous);
-  }
-  function artworkPalette(samples) {
-    const bins = new Map;
-    for (const colour of samples) {
-      const min = Math.min(...colour), max = Math.max(...colour);
-      if (max < 35 || min > 225)
-        continue;
-      const key = colour.map((c) => Math.floor(c / 48)).join(",");
-      const bin = bins.get(key);
-      if (bin)
-        bin.count++;
-      else
-        bins.set(key, { colour, count: 1 });
-    }
-    const ranked = [...bins.values()].sort((a, b) => b.count - a.count);
-    if (!ranked.length)
-      return;
-    const colours = ranked.slice(0, 3).map((b) => b.colour);
-    return [colours[0], colours[1] ?? colours[0], colours[2] ?? colours[0]];
   }
   function remaining(awake, now) {
     if (!awake)
@@ -93,44 +63,24 @@
     }
     return ["-di", "-w", String(pid), ...minutes === undefined ? [] : ["-t", String(Math.ceil(minutes * 60))]];
   }
-  function paletteWire(track, palette) {
-    return track?.playing && palette ? palette.flat().join(" ") : "";
-  }
 
-  // companion/media.ts
-  function readMedia(artworkPath) {
-    ObjC.import("AppKit");
-    const applications = $.NSWorkspace.sharedWorkspace.runningApplications;
-    const running = [];
-    for (let i = 0;i < Number(applications.count); i++) {
-      running.push(ObjC.unwrap(applications.objectAtIndex(i).bundleIdentifier));
+  // companion/commands.ts
+  var noCommands = { agents: 0, awake: 0, keys: { agents: [], awake: [] } };
+  var modifierMask = 1 << 17 | 1 << 18 | 1 << 19 | 1 << 20;
+  function parseCommands(text) {
+    const data = JSON.parse(text);
+    const count = (value) => Number.isSafeInteger(value) && value >= 0;
+    const bindings = (value) => Array.isArray(value) && value.every((binding) => binding && Array.isArray(binding.chars) && binding.chars.every((char) => typeof char === "string" && char.length > 0) && count(binding.mods));
+    if (!data || !count(data.agents) || !count(data.awake) || !bindings(data.keys?.agents) || !bindings(data.keys?.awake)) {
+      throw new Error("Invalid commands");
     }
-    const tracks = [];
-    const errors = [];
-    for (const [source, id] of [["Music", "com.apple.Music"], ["Spotify", "com.spotify.client"]]) {
-      if (!running.includes(id))
-        continue;
-      try {
-        const app = Application(id);
-        const state = app.playerState();
-        if (state !== "playing" && state !== "paused")
-          continue;
-        const current = app.currentTrack;
-        const track = {
-          source,
-          id: String(source === "Spotify" ? current.id() : current.persistentID()),
-          title: current.name(),
-          artist: current.artist(),
-          playing: state === "playing"
-        };
-        if (source === "Spotify")
-          track.artwork = current.artworkUrl();
-        tracks.push(track);
-      } catch (error) {
-        errors.push(`${source}: ${String(error)}`);
-      }
-    }
-    return JSON.stringify({ tracks, errors, artworkPath });
+    return data;
+  }
+  function toggled(before, after) {
+    return after > before && (after - before) % 2 === 1;
+  }
+  function pressed(bindings, char, modifiers) {
+    return bindings.some((binding) => binding.mods === (modifiers & modifierMask) && binding.chars.includes(char));
   }
 
   // companion/island.ts
@@ -154,12 +104,12 @@
   }
   function islandGeometry(anchor, reveal, options = {}) {
     const progress = Math.max(0, Math.min(1, reveal));
-    const compactWidth = anchor.notchWidth ? anchor.notchWidth + (options.activity === false ? 0 : Math.max(84, options.statusWidth ?? 0) * 2) : options.music === false ? options.activity === false ? 72 : Math.max(112, (options.statusWidth ?? 0) + 24) : 300;
+    const compactWidth = anchor.notchWidth ? anchor.notchWidth + (options.activity === false ? 0 : Math.max(84, options.statusWidth ?? 0) * 2) : options.activity === false ? 72 : Math.max(112, (options.statusWidth ?? 0) + 24);
     const compactHeight = anchor.notchHeight ? anchor.notchHeight + (options.activity === false ? 0 : 4) : 44;
     const expandedWidth = Math.max(352, compactWidth);
     const width = compactWidth + (expandedWidth - compactWidth) * progress;
     const expandedInset = anchor.notchHeight || options.statusHeight || 0;
-    const height = compactHeight + ((options.music === false ? 94 : 196) + (options.sessions ? 28 : 0) + expandedInset - compactHeight) * progress;
+    const height = compactHeight + (94 + (options.sessions ? 28 : 0) + expandedInset - compactHeight) * progress;
     return {
       x: anchor.centre - width / 2,
       y: anchor.top - height,
@@ -550,7 +500,7 @@
         try {
           const bounds = this.bounds;
           const w = Number(bounds.size.width), h = Number(bounds.size.height), tag = Number(this.tag);
-          const pressed = Boolean(this.cell.isHighlighted);
+          const pressed2 = Boolean(this.cell.isHighlighted);
           const enabled = Boolean(this.enabled);
           const focused = panel.isKeyWindow && panel.firstResponder && panel.firstResponder.isEqual(this);
           if (tag >= 100) {
@@ -559,7 +509,7 @@
               return;
             const chosen = session.id === selected?.id;
             const path = rounded($.NSInsetRect(bounds, 0.7, 0.7), 16);
-            (chosen ? colour(100, 160, 240, pressed ? 0.3 : 0.17) : white(pressed ? 0.13 : 0.045)).setFill;
+            (chosen ? colour(100, 160, 240, pressed2 ? 0.3 : 0.17) : white(pressed2 ? 0.13 : 0.045)).setFill;
             path.fill;
             (chosen ? colour(140, 191, 255, 0.55) : white(0.06)).setStroke;
             path.lineWidth = chosen ? 1 : 0.5;
@@ -582,7 +532,7 @@
             const quiet = tag === 3;
             const path = rounded($.NSInsetRect(bounds, 0.5, 0.5), h / 2);
             if (!quiet) {
-              (primary ? colour(48, 132, 246, enabled ? pressed ? 0.72 : 1 : 0.22) : white(pressed ? 0.18 : 0.08)).setFill;
+              (primary ? colour(48, 132, 246, enabled ? pressed2 ? 0.72 : 1 : 0.22) : white(pressed2 ? 0.18 : 0.08)).setFill;
               path.fill;
               if (!primary) {
                 white(0.09).setStroke;
@@ -872,6 +822,12 @@ Open the session to continue your work.`;
         panel.makeKeyAndOrderFront(null);
         focusSelected();
       },
+      toggle(value) {
+        if (open)
+          dismiss();
+        else
+          api.show(value);
+      },
       anchor(value) {
         if (panel.isVisible && (anchor?.centre !== value.centre || anchor?.top !== value.top)) {
           anchor = value;
@@ -990,24 +946,12 @@ Open the session to continue your work.`;
         throw new Error(`Cannot write ${path}`);
       }
     };
-    write(`${directory}/media.js`, `${readMedia.toString()}
-function run() { return readMedia(''); }`);
     const app = $.NSApplication.sharedApplication;
     app.setActivationPolicy(argv.includes("--review") ? $.NSApplicationActivationPolicyRegular : $.NSApplicationActivationPolicyAccessory);
-    let track;
-    let palette;
-    let artworkKey = "";
     let awake;
     let awakeTask;
-    let mediaTask;
-    let artworkTask;
-    let artworkOwner = "";
-    let artworkGeneration = 0;
-    let artworkFile = `${directory}/artwork`;
-    let mediaStarted = 0;
-    let artworkStarted = 0;
-    let lastPoll = 0;
     let lastTaskPoll = 0;
+    let commands = noCommands;
     let sessionSnapshot;
     let speechTask;
     let pendingSpeech = "";
@@ -1019,15 +963,11 @@ function run() { return readMedia(''); }`);
     let avatar;
     let avatarTarget;
     let avatarError = "";
-    let lastWire = "initial";
-    let status = "No music playing";
     let expanded = false;
     let pinned = startsExpanded(argv);
     let hoverUntil = 0;
-    let height = pinned ? 196 : 44;
+    let height = pinned ? 94 : 44;
     let reveal = { value: pinned ? 1 : 0, velocity: 0 };
-    let materialReveal = { ...reveal };
-    let hasArtwork = false;
     let contentTop = 0;
     let contentShift = 0;
     let panelWidth = 352;
@@ -1038,8 +978,6 @@ function run() { return readMedia(''); }`);
     let lastSnapshot = 0;
     let lastDraw = "";
     let lastWindowFrame = "";
-    let gradient;
-    let gradientKey = "";
     let drawingError = "";
     let stopped = false;
     let testStage = 0;
@@ -1050,28 +988,41 @@ function run() { return readMedia(''); }`);
     const reviewDeadline = argv.includes("--review") ? Date.now() + (argv.includes("--recording-preview") ? 600000 : 60000) : Infinity;
     const tasks = [];
     const font = $.NSFont.systemFontOfSizeWeight(12, $.NSFontWeightRegular);
-    const colour = (rgb, alpha = 1) => $.NSColor.colorWithCalibratedRedGreenBlueAlpha(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, alpha);
     const stop = (task) => {
       if (task?.isRunning)
         task.terminate;
     };
-    const launch = (executable, args, capture = false) => {
+    const launch = (executable, args) => {
       const task = $.NSTask.alloc.init;
       task.launchPath = executable;
       task.arguments = args;
-      const pipe = $.NSPipe.pipe;
-      task.standardOutput = capture ? pipe : $.NSFileHandle.fileHandleWithNullDevice;
+      task.standardOutput = $.NSFileHandle.fileHandleWithNullDevice;
       task.standardError = $.NSFileHandle.fileHandleWithNullDevice;
       const error = Ref();
       if (!task.launchAndReturnError(error))
         throw new Error("Could not start " + executable);
-      const handle = { task, pipe };
-      tasks.push(handle);
-      return handle;
+      tasks.push(task);
+      return task;
     };
-    const text = (result) => ObjC.unwrap($.NSString.alloc.initWithDataEncoding(result.pipe.fileHandleForReading.readDataToEndOfFile, $.NSUTF8StringEncoding));
     const sendAction = (action) => write(`${directory}/action`, JSON.stringify(action));
     const board = createSessionBoard(sendAction);
+    const boardAnchor = () => ({
+      centre: Number(panel.frame.origin.x) + Number(panel.frame.size.width) / 2,
+      top: Number(panel.frame.origin.y)
+    });
+    const setAwake = (on, minutes) => {
+      stop(awakeTask);
+      awakeTask = undefined;
+      awake = undefined;
+      if (!on)
+        return;
+      awakeTask = launch("/usr/bin/caffeinate", caffeinateArguments(Number($.NSProcessInfo.processInfo.processIdentifier), minutes));
+      awake = { until: minutes === undefined ? null : Date.now() + minutes * 60000 };
+    };
+    const toggleAwake = () => {
+      setAwake(!awake);
+      hoverUntil = Date.now() + 2500;
+    };
     ObjC.registerSubclass({
       name: "TermiCompanionActions",
       superclass: "NSObject",
@@ -1079,33 +1030,18 @@ function run() { return readMedia(''); }`);
         "act:": { types: ["void", ["id"]], implementation(sender) {
           try {
             const action = Number(sender.tag);
-            if (action >= 10 && action <= 12 && track) {
-              const method = action === 10 ? "previousTrack" : action === 11 ? "playpause" : "nextTrack";
-              const id = track.source === "Music" ? "com.apple.Music" : "com.spotify.client";
-              launch("/usr/bin/osascript", ["-l", "JavaScript", "-e", `Application(${JSON.stringify(id)}).${method}()`]);
-              lastPoll = 0;
-            } else if (action >= 20 && action <= 24) {
-              stop(awakeTask);
-              awakeTask = undefined;
-              awake = undefined;
-              if (action !== 24) {
-                const minutes = [undefined, 25, 60, 120][action - 20];
-                awakeTask = launch("/usr/bin/caffeinate", caffeinateArguments(Number($.NSProcessInfo.processInfo.processIdentifier), minutes)).task;
-                awake = { until: minutes === undefined ? null : Date.now() + minutes * 60000 };
-              }
+            if (action >= 20 && action <= 24) {
+              setAwake(action !== 24, [undefined, 25, 60, 120][action - 20]);
             } else if (action === 30)
               pinned = !pinned;
             else if (action === 31)
               stopped = true;
             else if (action === 32)
-              board.show({
-                centre: Number(panel.frame.origin.x) + Number(panel.frame.size.width) / 2,
-                top: Number(panel.frame.origin.y)
-              });
+              board.show(boardAnchor());
             else if (action === 33 && avatarTarget !== undefined)
               sendAction({ kind: "focus", id: avatarTarget });
           } catch (error) {
-            status = String(error);
+            console.log("termi companion action: " + String(error));
           }
         } }
       }
@@ -1124,24 +1060,6 @@ function run() { return readMedia(''); }`);
             path.addClip;
             $.NSColor.blackColor.setFill;
             path.fill;
-            const colours = track?.playing && palette ? palette : defaultPalette;
-            const reduced = Boolean($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
-            const phase = !reduced && track?.playing ? Date.now() / 9000 : 0;
-            const key = `${colours.flat().join(",")}:${materialReveal.value.toFixed(3)}`;
-            if (key !== gradientKey) {
-              const stops = $.NSMutableArray.array;
-              const tint = track?.playing && palette ? materialReveal.value : 0;
-              stops.addObject(colour(colours[0], 0.24 * tint));
-              stops.addObject(colour(colours[1], 0.05 * tint));
-              stops.addObject(colour(colours[2], 0.2 * tint));
-              gradient = $.NSGradient.alloc.initWithColors(stops);
-              gradientKey = key;
-            }
-            gradient.drawInRectAngle(bounds, 25 + Math.sin(phase) * 70);
-            if ($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency || $.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) {
-              $.NSColor.blackColor.setFill;
-              path.fill;
-            }
             if (cameraWidth > 0) {
               $.NSColor.blackColor.setFill;
               $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect((panelWidth - cameraWidth) / 2, height - contentTop, cameraWidth, contentTop + 10), 10, 10).fill;
@@ -1249,8 +1167,8 @@ function run() { return readMedia(''); }`);
       const image = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(name, description);
       return image.imageWithSymbolConfiguration($.NSImageSymbolConfiguration.configurationWithPointSizeWeight(size, $.NSFontWeightMedium));
     };
-    const button = (title2, tag, tip, symbol) => {
-      const control = $.NSButton.buttonWithTitleTargetAction(title2, actions, "act:");
+    const button = (title, tag, tip, symbol) => {
+      const control = $.NSButton.buttonWithTitleTargetAction(title, actions, "act:");
       control.tag = tag;
       control.bordered = false;
       control.font = font;
@@ -1264,14 +1182,6 @@ function run() { return readMedia(''); }`);
       surface.addSubview(control);
       return control;
     };
-    const cover = $.NSImageView.alloc.initWithFrame($.NSMakeRect(12, 8, 28, 28));
-    cover.imageScaling = $.NSImageScaleProportionallyUpOrDown;
-    cover.wantsLayer = true;
-    cover.layer.cornerRadius = 8;
-    cover.layer.masksToBounds = true;
-    const blankArtwork = $.NSImage.alloc.initWithSize($.NSMakeSize(1, 1));
-    surface.addSubview(cover);
-    const title = label(15);
     const compactAwake = label();
     compactAwake.font = $.NSFont.monospacedDigitSystemFontOfSizeWeight(11, $.NSFontWeightMedium);
     const taskTimer = label();
@@ -1289,22 +1199,12 @@ function run() { return readMedia(''); }`);
     agentAvatar.toolTip = "Open running agent in Termi";
     agentAvatar.setAccessibilityLabel("Open running agent in Termi");
     surface.addSubview(agentAvatar);
-    const compactMusic = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, 18, 18));
-    compactMusic.image = symbolImage("waveform", "Music");
-    surface.addSubview(compactMusic);
-    const artist = label();
-    artist.textColor = $.NSColor.colorWithCalibratedWhiteAlpha(1, 0.65);
     const awakeLabel = label();
     awakeLabel.textColor = $.NSColor.colorWithCalibratedWhiteAlpha(1, 0.65);
-    const previous = button("", 10, "Previous track", "backward.end.fill");
-    const play = button("", 11, "Play or pause", "play.fill");
-    const next = button("", 12, "Next track", "forward.end.fill");
     const pin = button("", 30, "Keep panel expanded", "pin");
     const quit = button("", 31, "Hide companion until Termi restarts", "xmark");
     const sessionsButton = button("agents", 32, "Inspect agent sessions and permissions");
     sessionsButton.font = $.NSFont.monospacedSystemFontOfSizeWeight(11, $.NSFontWeightRegular);
-    const playImage = symbolImage("play.fill", "Play", 20);
-    const pauseImage = symbolImage("pause.fill", "Pause", 20);
     const pinImage = symbolImage("pin", "Keep panel expanded", 12);
     const pinnedImage = symbolImage("pin.fill", "Allow panel to collapse", 12);
     const awakeButtons = [
@@ -1314,7 +1214,7 @@ function run() { return readMedia(''); }`);
       button("2h", 23, "Keep awake for two hours"),
       button("", 24, "Allow normal sleep", "power")
     ];
-    const detailed = [artist, awakeLabel, previous, play, next, quit, ...awakeButtons];
+    const detailed = [awakeLabel, quit, ...awakeButtons];
     const frames = new WeakMap;
     const position = (view, x, y, width, h) => {
       const values = [x, y, width, h].map((value) => Math.round(value * 2) / 2);
@@ -1334,118 +1234,49 @@ function run() { return readMedia(''); }`);
     const frame = (view, x, top, width, h) => {
       position(view, x + contentShift, height - contentTop - top - h, width, h);
     };
-    const loadArtwork = () => {
-      if (!artworkTask || artworkTask.task.isRunning)
-        return;
-      const result = artworkTask;
-      artworkTask = undefined;
-      if (result.task.terminationStatus !== 0 || artworkOwner !== artworkKey)
-        return;
-      try {
-        const image = $.NSImage.alloc.initWithContentsOfFile(artworkFile);
-        if (!image || image.isNil())
-          return;
-        const bitmap = $.NSBitmapImageRep.imageRepWithData(image.TIFFRepresentation);
-        if (!bitmap || bitmap.isNil())
-          return;
-        const samples = [];
-        for (let y = 0;y < 12; y++)
-          for (let x = 0;x < 12; x++) {
-            const c = bitmap.colorAtXY(Math.floor((x + 0.5) * Number(bitmap.pixelsWide) / 12), Math.floor((y + 0.5) * Number(bitmap.pixelsHigh) / 12)).colorUsingColorSpace($.NSColorSpace.sRGBColorSpace);
-            samples.push([Number(c.redComponent) * 255, Number(c.greenComponent) * 255, Number(c.blueComponent) * 255].map((value) => Math.max(0, Math.min(255, Math.round(value)))));
-          }
-        palette = artworkPalette(samples);
-        cover.image = image;
-        hasArtwork = true;
-      } catch {
-        palette = undefined;
+    const handleShortcut = (event) => {
+      if (!board.isVisible() || Number(event.type) !== Number($.NSEventTypeKeyDown))
+        return false;
+      const char = ObjC.unwrap(event.charactersIgnoringModifiers) ?? "", modifiers = Number(event.modifierFlags);
+      const agents = pressed(commands.keys.agents, char, modifiers);
+      if (!agents && !pressed(commands.keys.awake, char, modifiers))
+        return false;
+      if (!event.isARepeat) {
+        if (agents)
+          board.toggle(boardAnchor());
+        else
+          toggleAwake();
       }
+      return true;
     };
-    const requestArtwork = () => {
-      const key = track?.playing ? `${track.source}:${track.id}:${track.artwork ?? ""}` : "";
-      if (key === artworkKey)
-        return;
-      artworkKey = key;
-      stop(artworkTask?.task);
-      artworkTask = undefined;
-      palette = undefined;
-      cover.image = blankArtwork;
-      hasArtwork = false;
-      $.NSFileManager.defaultManager.removeItemAtPathError(artworkFile, null);
-      artworkFile = `${directory}/artwork-${++artworkGeneration}`;
-      if (!track?.playing)
-        return;
-      artworkOwner = key;
-      artworkStarted = Date.now();
-      if (track.source === "Spotify" && track.artwork?.startsWith("https://")) {
-        artworkTask = launch("/usr/bin/curl", [
-          "--fail",
-          "--silent",
-          "--max-time",
-          "8",
-          "--max-filesize",
-          "10000000",
-          "--proto",
-          "=https",
-          "--output",
-          artworkFile,
-          track.artwork
-        ]);
-      } else if (track.source === "Music") {
-        const path = JSON.stringify(artworkFile);
-        artworkTask = launch("/usr/bin/osascript", ["-e", `with timeout of 3 seconds
-tell application id "com.apple.Music"
-if persistent ID of current track is not ${JSON.stringify(track.id)} then error "Track changed"
-set artworkData to raw data of artwork 1 of current track
-end tell
-set fileRef to open for access POSIX file ${path} with write permission
-try
-set eof fileRef to 0
-write artworkData to fileRef
-close access fileRef
-on error messageText number errorNumber
-close access fileRef
-error messageText number errorNumber
-end try
-end timeout`]);
-      }
-    };
-    if (preview) {
-      track = { source: "Music", id: "preview", title: "Everything In Its Right Place", artist: "Radiohead · Kid A", playing: true };
-      palette = [[213, 92, 48], [45, 93, 123], [138, 72, 131]];
-      status = "Preview · no player connection";
-      const savedState = argv.find((value) => value.startsWith("--state="))?.slice("--state=".length);
-      if (savedState) {
-        const state = JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(savedState, $.NSUTF8StringEncoding, null)));
-        track = state.track;
-        palette = state.palette;
-      }
-      const fixture = argv.find((value) => value.startsWith("--artwork="))?.slice("--artwork=".length);
-      if (fixture) {
-        artworkTask = launch("/bin/cp", [fixture, `${directory}/artwork`]);
-        artworkOwner = artworkKey;
-        artworkStarted = Date.now();
-      }
-      if (argv.includes("--self-test-no-music")) {
-        track = undefined;
-        artworkKey = "previous-track";
-        requestArtwork();
-      }
-    }
     panel.orderFrontRegardless;
     try {
       while (!stopped && Date.now() < reviewDeadline && $.kill(parentPid, 0) === 0) {
         const now = Date.now();
         if (argv.includes("--self-test-motion") && motionStarted === 0)
           motionStarted = now;
+        try {
+          const data = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/commands`, $.NSUTF8StringEncoding, null);
+          if (data && !data.isNil()) {
+            const next = parseCommands(ObjC.unwrap(data));
+            const before = commands;
+            commands = next;
+            if (toggled(before.agents, next.agents))
+              board.toggle(boardAnchor());
+            if (toggled(before.awake, next.awake))
+              toggleAwake();
+          }
+        } catch (error) {
+          console.log("termi companion command: " + String(error));
+        }
         if (now - lastTaskPoll > 250) {
           try {
             const data = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/sessions`, $.NSUTF8StringEncoding, null);
-            const next2 = parseSessions(data && !data.isNil() ? ObjC.unwrap(data) : "{}");
-            if (!freshSessions(next2, now))
+            const next = parseSessions(data && !data.isNil() ? ObjC.unwrap(data) : "{}");
+            if (!freshSessions(next, now))
               throw new Error("Stale sessions");
-            if (next2.speech) {
-              const updates = spokenUpdates(sessionSnapshot, next2);
+            if (next.speech) {
+              const updates = spokenUpdates(sessionSnapshot, next);
               if (updates.length)
                 pendingSpeech = updates.slice(0, 3).join(" ").slice(0, 320);
             } else {
@@ -1453,8 +1284,8 @@ end timeout`]);
               stop(speechTask);
               speechTask = undefined;
             }
-            sessionSnapshot = next2;
-            board.update(next2);
+            sessionSnapshot = next;
+            board.update(next);
             const result = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/action-result`, $.NSUTF8StringEncoding, null);
             if (result && !result.isNil())
               board.result(JSON.parse(ObjC.unwrap(result)));
@@ -1532,12 +1363,23 @@ end timeout`]);
           board.tick(now + 128, true);
           if (board.smokeState().visible)
             throw new Error("Escape did not dismiss board with Reduce Motion");
+          board.toggle();
+          board.tick(now + 144, true);
+          if (!board.smokeState().visible)
+            throw new Error("Shortcut did not open the board");
+          if (handleShortcut(key(40, $.NSEventModifierFlagCommand, "k")))
+            throw new Error("Unbound key was taken as a shortcut");
+          if (!handleShortcut(key(38, $.NSEventModifierFlagCommand, "j")))
+            throw new Error("Focused board ignored its shortcut");
+          board.tick(now + 160, true);
+          if (board.smokeState().visible)
+            throw new Error("Shortcut did not hide the board");
           write(`${directory}/sessions-smoke-test`, "native selection, keyboard focus, approvals, stale guards, pagination, interruptible motion and Reduce Motion: passed");
           boardTested = true;
           stopped = true;
         }
         if (pendingSpeech && !speechTask?.isRunning) {
-          speechTask = launch("/usr/bin/say", ["--", pendingSpeech]).task;
+          speechTask = launch("/usr/bin/say", ["--", pendingSpeech]);
           pendingSpeech = "";
         }
         const [taskId, clock] = activeTask(taskClocks, taskSnapshot.active) ?? [];
@@ -1548,12 +1390,10 @@ end timeout`]);
           timerTextWidth = Number($(compactStatus).sizeWithAttributes(timerAttributes).width);
           measuredDuration = compactStatus;
         }
-        const music = musicPresentation(track, hasArtwork);
         const hasSessions = Boolean(sessionSnapshot?.sessions.length);
         const geometryOptions = {
-          music: music.visible,
           sessions: hasSessions,
-          activity: music.visible || Boolean(taskDuration) || Boolean(awake) || hasSessions,
+          activity: Boolean(taskDuration) || Boolean(awake) || hasSessions,
           statusWidth: compactStatus ? agentStatusLayout(352, timerTextWidth, 0, 0).requiredWing : 0,
           statusHeight: compactStatus ? 26 : 0
         };
@@ -1599,7 +1439,6 @@ end timeout`]);
         lastFrame = now;
         const reduced = Boolean($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
         reveal = advanceReveal(reveal, expanded, dt, reduced);
-        materialReveal = advanceReveal(materialReveal, expanded, dt, reduced, 8);
         if (motionStarted && expanded) {
           const elapsed = now - motionStarted - 200;
           if (reveal.value > 0.01 && motionMetrics.firstResponse === undefined)
@@ -1626,8 +1465,8 @@ end timeout`]);
         }
         board.anchor({ centre: geometry.x + panelWidth / 2, top: geometry.y });
         const boardAnimating = board.tick(now, reduced);
-        const draw = `${windowFrame}:${reveal.value.toFixed(3)}:${materialReveal.value.toFixed(3)}:${Math.floor(now / 1000)}:${paletteWire(track, palette)}`;
-        if (draw !== lastDraw || expanded && track?.playing && !reduced) {
+        const draw = `${windowFrame}:${reveal.value.toFixed(3)}:${Math.floor(now / 1000)}`;
+        if (draw !== lastDraw) {
           if (hasLiquidGlass)
             material.cornerRadius = 14 + 14 * reveal.value;
           else
@@ -1640,29 +1479,18 @@ end timeout`]);
           awake = undefined;
           awakeTask = undefined;
         }
-        textValue(title, track?.title || "");
-        title.toolTip = track?.title || "Termi companion";
-        textValue(artist, track?.artist || "");
         textValue(awakeLabel, `Keep awake · ${remaining(awake, now)}`);
-        play.toolTip = track ? "Play or pause" : status;
-        play.image = track?.playing ? pauseImage : playImage;
         pin.image = pinned ? pinnedImage : pinImage;
         pin.toolTip = awake ? `Caffeinate ${remaining(awake, now)}. Click to pin panel.` : "Keep panel expanded";
         textValue(compactAwake, awake?.until === null ? "awake" : remaining(awake, now));
         compactAwake.hidden = !awake || Boolean(compactStatus);
         compactAwake.toolTip = "Caffeinate remaining time";
-        frame(cover, 20, 12, 48, 48);
-        frame(title, 84, 16, 208, 21);
         frame(compactAwake, 248, 14, 56, 18);
         frame(pin, 307, 15, 30, 24);
-        frame(artist, 84, 39, 220, 18);
-        frame(previous, 82, 77, 48, 36);
-        frame(play, 152, 77, 48, 36);
-        frame(next, 222, 77, 48, 36);
-        frame(awakeLabel, 20, music.visible ? 122 : 18, 280, 18);
-        awakeButtons.forEach((b, i) => frame(b, 12 + i * 58, music.visible ? 145 : 46, 54, 28));
-        frame(quit, 306, music.visible ? 145 : 46, 34, 28);
-        frame(sessionsButton, 20, music.visible ? 190 : 88, 312, 24);
+        frame(awakeLabel, 20, 18, 280, 18);
+        awakeButtons.forEach((b, i) => frame(b, 12 + i * 58, 46, 54, 28));
+        frame(quit, 306, 46, 34, 28);
+        frame(sessionsButton, 20, 88, 312, 24);
         sessionsButton.title = `agents ${sessionSnapshot?.sessions.length ?? 0}${waiting ? `  ! ${waiting} waiting` : ""}`;
         const contentOpacity = Math.max(0, Math.min(1, (reveal.value - 0.3) / 0.6));
         detailed.forEach((view) => {
@@ -1672,34 +1500,12 @@ end timeout`]);
         sessionsButton.hidden = !hasSessions || contentOpacity === 0;
         sessionsButton.alphaValue = contentOpacity;
         pin.hidden = contentOpacity === 0;
-        title.hidden = !music.visible || anchor.notchHeight > 0 && contentOpacity === 0;
-        title.alphaValue = pin.alphaValue = anchor.notchHeight > 0 ? contentOpacity : 1;
-        artist.hidden = previous.hidden = play.hidden = next.hidden = !music.visible || contentOpacity === 0;
-        cover.hidden = !music.artworkVisible;
-        if (anchor.notchHeight > 0) {
-          const coverSize = 22 + 26 * reveal.value;
-          const coverTop = (anchor.notchHeight - 22) / 2 * (1 - reveal.value) + (anchor.notchHeight + 12) * reveal.value;
-          position(cover, 16 + (4 + contentShift) * reveal.value, height - coverTop - coverSize, coverSize, coverSize);
-          cover.layer.cornerRadius = 5 + 3 * reveal.value;
+        pin.alphaValue = contentOpacity;
+        if (anchor.notchHeight > 0)
           position(compactAwake, panelWidth - 52, height - (anchor.notchHeight + 18) / 2, 44, 18);
-          compactAwake.alphaValue = 1 - reveal.value;
-          position(compactMusic, panelWidth - 36, height - (anchor.notchHeight + 18) / 2, 18, 18);
-          compactMusic.hidden = Boolean(awake) || Boolean(compactStatus) || !track?.playing || reveal.value > 0.9;
-          compactMusic.alphaValue = 1 - reveal.value;
-        } else {
+        else
           position(compactAwake, panelWidth - 62, height - 31, 56, 18);
-          compactAwake.alphaValue = 1 - reveal.value;
-          compactMusic.hidden = true;
-          const progress = reveal.value;
-          const status2 = agentStatusLayout(panelWidth, timerTextWidth, 0, progress);
-          const compactTitleX = music.artworkVisible ? 44 : 16;
-          const right = compactStatus ? status2.avatarX - 8 : awake ? panelWidth - 86 : panelWidth - 12;
-          const titleX = compactTitleX + (84 + contentShift - compactTitleX) * progress;
-          const titleWidth = Math.max(0, right - compactTitleX) * (1 - progress) + 208 * progress;
-          position(title, titleX, height - contentTop - (13 + 3 * progress) - 21, titleWidth, 21);
-          const coverSize = 22 + 26 * progress;
-          position(cover, 12 + (8 + contentShift) * progress, height - contentTop - (8 + 4 * progress) - coverSize, coverSize, coverSize);
-        }
+        compactAwake.alphaValue = 1 - reveal.value;
         textValue(taskTimer, taskDuration);
         taskTimer.hidden = !taskDuration || waiting > 0;
         waitingButton.hidden = waiting === 0;
@@ -1712,36 +1518,6 @@ end timeout`]);
         position(waitingButton, statusLayout.timerX - 4, height - statusLayout.top - 23, statusLayout.timerWidth + 8, 28);
         position(agentAvatar, statusLayout.avatarX, height - statusLayout.top - 20, 32, 22);
         agentAvatar.needsDisplay = Boolean(taskDuration);
-        previous.enabled = play.enabled = next.enabled = Boolean(track);
-        if (!preview && now - lastPoll > 1800 && !mediaTask) {
-          mediaTask = launch("/usr/bin/osascript", ["-l", "JavaScript", `${directory}/media.js`], true);
-          mediaStarted = now;
-          lastPoll = now;
-        }
-        if (mediaTask && !mediaTask.task.isRunning) {
-          try {
-            const result = JSON.parse(text(mediaTask));
-            track = settlePlayback(result.errors.length && !result.tracks.length ? undefined : result.tracks, track);
-            status = result.errors.length ? "Music access denied · check Automation settings" : "No music playing";
-          } catch {
-            track = settlePlayback(undefined, track);
-            status = "Player unavailable";
-          }
-          mediaTask = undefined;
-          requestArtwork();
-        }
-        if (mediaTask && now - mediaStarted > 6000) {
-          stop(mediaTask.task);
-          mediaTask = undefined;
-          track = settlePlayback(undefined, track);
-          status = "Player timed out · retrying";
-          requestArtwork();
-        }
-        if (artworkTask && now - artworkStarted > 1e4) {
-          stop(artworkTask.task);
-          artworkTask = undefined;
-        }
-        loadArtwork();
         if (selfTest && testStage === 0) {
           const control = testButton === awakeButtons.length ? agentAvatar : awakeButtons[testButton];
           const centre = $.NSMakePoint(Number(control.frame.origin.x) + Number(control.frame.size.width) / 2, Number(control.frame.origin.y) + Number(control.frame.size.height) / 2);
@@ -1763,16 +1539,11 @@ end timeout`]);
               throw new Error("Caffeinate did not stay alive");
           } else if (testButton === 4 && (awake || awakeTask?.isRunning))
             throw new Error("Caffeinate off mouse action failed");
-          if (argv.some((value) => value.startsWith("--artwork=")) && !palette)
-            throw new Error("Artwork extraction failed");
           if (argv.includes("--test-agent") && (!taskDuration || !avatar?.commands?.length || avatarError)) {
             throw new Error("Agent timer or shared avatar failed: " + avatarError);
           }
           if (argv.includes("--test-agent") && (Number(taskTimer.frame.size.width) < timerTextWidth || !pin.hidden && $.NSIntersectsRect(taskTimer.frame, pin.frame))) {
             throw new Error("Agent duration must fit without overlapping the pin");
-          }
-          if (argv.includes("--self-test-no-music") && (!cover.hidden || !title.hidden || !artist.hidden || !play.hidden)) {
-            throw new Error("Empty playback must not show music controls or placeholders");
           }
           if (testButton < 4 || testButton === 4 && argv.includes("--test-agent")) {
             testButton++;
@@ -1782,32 +1553,26 @@ end timeout`]);
             stopped = true;
           }
         }
-        const wire = paletteWire(track, palette);
-        if (wire !== lastWire) {
-          write(`${directory}/palette`, wire);
-          lastWire = wire;
-        }
         if (argv.includes("--snapshot") && now - lastSnapshot > 1500) {
           const bitmap = material.bitmapImageRepForCachingDisplayInRect(material.bounds);
           material.cacheDisplayInRectToBitmapImageRep(material.bounds, bitmap);
           bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).writeToFileAtomically(`${directory}/panel.png`, true);
-          write(`${directory}/state.json`, JSON.stringify({ track, palette, expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0, musicVisible: music.visible, artworkVisible: music.artworkVisible }));
+          write(`${directory}/state.json`, JSON.stringify({ awake, awakeRunning: Boolean(awakeTask?.isRunning), boardVisible: board.isVisible(), expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0 }));
           lastSnapshot = now;
         }
         for (let i = tasks.length - 1;i >= 0; i--)
-          if (!tasks[i].task.isRunning)
+          if (!tasks[i].isRunning)
             tasks.splice(i, 1);
-        const animating = boardAnimating || reveal.value !== (expanded ? 1 : 0) || materialReveal.value !== (expanded ? 1 : 0);
+        const animating = boardAnimating || reveal.value !== (expanded ? 1 : 0);
         const event = app.nextEventMatchingMaskUntilDateInModeDequeue(2 ** 41 - 1, $.NSDate.dateWithTimeIntervalSinceNow(1 / (animating && !reduced ? 60 : 30)), $.NSDefaultRunLoopMode, true);
-        if (event && !event.isNil() && !board.handleEvent(event))
+        if (event && !event.isNil() && !handleShortcut(event) && !board.handleEvent(event))
           app.sendEvent(event);
         app.updateWindows;
       }
     } finally {
       board.close();
       stop(awakeTask);
-      tasks.forEach((result) => stop(result.task));
-      write(`${directory}/palette`, "");
+      tasks.forEach(stop);
       panel.orderOut(null);
     }
   }

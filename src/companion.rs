@@ -1,15 +1,19 @@
-//! Owns the TypeScript/AppKit companion and reads its artwork palette.
+//! Owns the TypeScript/AppKit companion: agent sessions and keep awake.
 
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::keys::{Action, Keymap, event_match};
+
 pub struct Companion {
     child: Option<Child>,
     directory: PathBuf,
-    polled: Instant,
-    palette: Option<[[u8; 3]; 3]>,
+    /// Shortcut presses so far. The companion acts on the change.
+    agents_presses: u64,
+    awake_presses: u64,
+    commands: String,
     tasks: String,
     avatar_updated: Instant,
     avatar_context: eframe::egui::Context,
@@ -20,20 +24,6 @@ pub struct Companion {
     revision: u64,
     consumed: Vec<String>,
     session_tokens: std::collections::HashMap<u64, (String, String)>,
-}
-
-fn parse_palette(text: &str) -> Option<[[u8; 3]; 3]> {
-    let values: Vec<u8> = text
-        .split_whitespace()
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .ok()?;
-    let values: [u8; 9] = values.try_into().ok()?;
-    Some([
-        [values[0], values[1], values[2]],
-        [values[3], values[4], values[5]],
-        [values[6], values[7], values[8]],
-    ])
 }
 
 impl Companion {
@@ -47,8 +37,9 @@ impl Companion {
         let mut companion = Self {
             child: None,
             directory,
-            polled: Instant::now(),
-            palette: None,
+            agents_presses: 0,
+            awake_presses: 0,
+            commands: String::new(),
             tasks: String::new(),
             avatar_updated: Instant::now() - Duration::from_secs(1),
             avatar_context: Default::default(),
@@ -82,22 +73,18 @@ impl Companion {
         companion
     }
 
-    pub fn palette(&mut self) -> Option<[[u8; 3]; 3]> {
-        if self.polled.elapsed() >= Duration::from_millis(500) {
-            self.polled = Instant::now();
-            self.palette = if self
-                .child
-                .as_mut()
-                .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
-            {
-                std::fs::read_to_string(self.directory.join("palette"))
-                    .ok()
-                    .and_then(|s| parse_palette(&s))
-            } else {
-                None
-            };
-        }
-        self.palette
+    /// False once the companion was closed from its own panel, or never started.
+    pub fn running(&mut self) -> bool {
+        self.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
+    pub fn toggle_agents(&mut self) { self.agents_presses += 1; }
+
+    pub fn toggle_awake(&mut self) { self.awake_presses += 1; }
+
+    pub fn publish_commands(&mut self, keys: &Keymap) {
+        let wire = commands_wire(self.agents_presses, self.awake_presses, keys);
+        if wire != self.commands && self.write_atomic("commands", &wire).is_ok() { self.commands = wire; }
     }
 
     pub fn publish_tasks(&mut self, active: Option<u64>, tasks: &[(u64, crate::agent::State)]) {
@@ -197,6 +184,18 @@ impl Companion {
     }
 }
 
+/// Bindings go along because the focused agents window must recognise its own shortcut.
+fn commands_wire(agents: u64, awake: u64, keys: &Keymap) -> String {
+    let bindings = |action| -> Vec<_> {
+        keys.bindings(action).iter().map(|binding| {
+            let (chars, mods) = event_match(binding);
+            serde_json::json!({"chars":chars, "mods":mods})
+        }).collect()
+    };
+    serde_json::json!({"agents":agents, "awake":awake,
+        "keys":{"agents":bindings(Action::ToggleAgents), "awake":bindings(Action::ToggleAwake)}}).to_string()
+}
+
 fn response_keys<'a>(action: &'a serde_json::Value, published: &serde_json::Value, live: &serde_json::Value) -> Option<&'a str> {
     let keys = action["keys"].as_str()?;
     if !valid_response(keys) || live["state"] != "waiting" || action["id"] != live["id"]
@@ -269,19 +268,12 @@ mod tests {
     }
 
     #[test]
-    fn palette_rejects_partial_out_of_range_and_extra_channels() {
-        assert_eq!(
-            parse_palette("10 20 30 40 50 60 70 80 90"),
-            Some([[10, 20, 30], [40, 50, 60], [70, 80, 90]])
-        );
-        for invalid in [
-            "",
-            "10 20 30",
-            "256 0 0 0 0 0 0 0 0",
-            "-1 0 0 0 0 0 0 0 0",
-            "0 0 0 0 0 0 0 0 0 1",
-        ] {
-            assert_eq!(parse_palette(invalid), None);
-        }
+    fn commands_carry_counts_and_the_current_bindings() {
+        let mut keys = Keymap::default();
+        keys.load("shortcut.toggle_agents", "cmd+shift+a");
+        let wire: serde_json::Value = serde_json::from_str(&commands_wire(3, 1, &keys)).unwrap();
+        assert_eq!(wire, serde_json::json!({"agents":3, "awake":1, "keys":{
+            "agents":[{"chars":["a","A"], "mods":(1 << 20) | (1 << 17)}],
+            "awake":[{"chars":["k","K"], "mods":(1 << 20) | (1 << 17)}]}}));
     }
 }

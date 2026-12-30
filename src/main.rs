@@ -365,6 +365,27 @@ impl App {
         }
     }
 
+    /// Restarts a companion closed from its own panel. One turned off in settings stays off:
+    /// its settings row opens instead, so the press is never silent.
+    #[cfg(target_os = "macos")]
+    fn toggle_companion(&mut self, action: Action) {
+        if !self.settings.companion {
+            self.settings_on_shortcuts = false;
+            self.settings_open = Some(settings::companion_row());
+            return;
+        }
+        if !self.companion.as_mut().is_some_and(|companion| companion.running()) {
+            self.companion = Some(companion::Companion::start());
+        }
+        if let Some(companion) = &mut self.companion {
+            match action {
+                Action::ToggleAwake => companion.toggle_awake(),
+                _ => companion.toggle_agents(),
+            }
+            companion.publish_commands(&self.settings.keys);
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         // renaming swallows every key until Enter/Escape
         if let Some(buf) = &mut self.renaming {
@@ -388,6 +409,12 @@ impl App {
                 ctx.memory_mut(|memory| memory.request_focus(pane_id(tab.id)));
             }
             self.board.reveal = None;
+        }
+        #[cfg(target_os = "macos")]
+        for action in [Action::ToggleAgents, Action::ToggleAwake] {
+            if self.settings.keys.take(ctx, action) {
+                self.toggle_companion(action);
+            }
         }
         if self.settings.keys.take(ctx, Action::RenameTab) {
             self.renaming = Some(self.tabs[self.active].label());
@@ -709,7 +736,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(target_os = "macos")]
-        let music_palette = {
+        {
             if !self.settings.companion {
                 self.companion = None;
             } else if self.companion.is_none() && !cfg!(test) {
@@ -726,6 +753,7 @@ impl eframe::App for App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                 }
+                companion.publish_commands(&self.settings.keys);
                 companion.publish_tasks(self.tabs.get(self.active).map(|t| t.id), &tasks);
                 companion.publish_sessions(&self.tabs, self.settings.speech);
                 let running = self.tabs.get(self.active).filter(|t| t.agent.is_some() && t.state == State::Working)
@@ -743,11 +771,8 @@ impl eframe::App for App {
                     }).unwrap_or_default();
                     companion.publish_avatar(&wire);
                 }
-                companion.palette()
-            } else { None }
-        };
-        #[cfg(not(target_os = "macos"))]
-        let music_palette = None;
+            }
+        }
         #[cfg(target_os = "macos")]
         self.configure_crt(&ctx);
         let glass = self.settings.glass != "off";
@@ -770,7 +795,6 @@ impl eframe::App for App {
                 time,
                 term::theme().light,
                 self.settings.glass_opacity,
-                if self.settings.glass == "wave" { music_palette } else { None },
             );
             if self.settings.glass == "wave" && ctx.input(|i| i.viewport().focused.unwrap_or(true))
             {
@@ -2604,7 +2628,7 @@ mod tests {
                 if !installed { crt::install(ui.ctx(), &state); installed = true; }
                 app.configure_crt(ui.ctx());
                 if app.settings.glass != "off" {
-                    glass::paint(ui.painter(), ui.max_rect(), 0.0, false, app.settings.glass_opacity, None);
+                    glass::paint(ui.painter(), ui.max_rect(), 0.0, false, app.settings.glass_opacity);
                 }
                 let mut cursor = 5;
                 app.settings.show(ui, &FontId::monospace(14.0), &mut cursor);

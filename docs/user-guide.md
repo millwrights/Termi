@@ -27,25 +27,25 @@ Agent notifications use Termi's name and icon. macOS asks for permission when Te
 | ⌘D / ⌘⇧D | split right / split down (new shell beside or below the active pane) |
 | ⌘\ / ⌘⇧\ | split side by side / stacked (same as ⌘D / ⌘⇧D) |
 | ⌘1…⌘9 | jump to tab (the top bar shows them) |
+| ⌘J | show / hide agent sessions |
+| ⇧⌘K | keep awake on / off |
 | ⌘B | file tree. Click a file to open it (in nvim when installed, see below), drag it onto the terminal to insert `@path` |
 | ⌘C / ⌘V | copy selection / paste |
 | ⌘, | settings (↑↓ move, space toggle, esc close). Saved to `~/.config/termi/settings` |
 
 Glass mode supports wave or still light. In settings, glass opacity ranges from 0.0 clear to 1.0 solid; ←→ adjusts by 0.01. The default is 0.86.
 
-### Music and keep awake
+### Companion and keep awake
 
-A black companion wraps the Mac's camera notch, across apps and Spaces. Hover opens it promptly, with a separate softer fade for album colours and Liquid Glass edges. Controls sit below the camera housing. The pin keeps it open. Displays without a notch use a top-centred panel. Older systems use a blurred material. It uses SF Pro, SF Symbols, album artwork and centred playback controls. Reduce Motion stops the glass animation and makes expansion immediate.
+A black companion wraps the Mac's camera notch, across apps and Spaces. Hover opens it. Controls sit below the camera housing. The pin keeps it open. Displays without a notch use a top-centred panel. Older systems use a blurred material. Reduce Motion makes expansion immediate.
 
 While an agent works, its animated tab avatar and task duration appear to the right of the notch. The timer follows the active working agent, or another running agent when the selected tab is idle. It starts when work is detected, pauses for input and resets when a task finishes. Tab changes preserve each running timer. The avatar uses the same drawing commands and animation clock as the terminal tab.
 
-Apple Music and Spotify playback are detected automatically. macOS may ask for Automation permission. If both play, the companion keeps following its current player until that player pauses or closes. Previous, play/pause and next control that player. When nothing plays, the music section disappears; missing artwork never produces a placeholder icon. Other players are not supported yet. Playback stays local; Spotify artwork downloads directly from the artwork URL supplied by Spotify.
-
-With `translucent light` set to `wave`, Termi uses the playing album's colours. Paused playback, missing artwork or an unavailable player restores the existing gradient. Still and off modes keep their existing appearance.
+⇧⌘K keeps the Mac and display awake until you press it again. The companion opens briefly to show the state, so you can pick a duration instead.
 
 `caffeinate` keeps the Mac and display awake. Choose the coffee cup, `25m`, `1h` or `2h`; the power button restores normal sleep. Timed sessions show the remaining time. Assertions end when the companion or Termi exits, and never resume automatically. This does not prevent lid-close sleep.
 
-The close button hides the companion until Termi restarts. To reopen it, toggle `music and caffeinate companion` off and on in ⌘,. That setting also disables the companion persistently.
+The close button hides the companion. ⌘J or ⇧⌘K brings it back. `agents and keep awake companion` in ⌘, turns it off persistently; the shortcuts then open that settings row.
 
 ### Agent sessions and permissions
 
@@ -53,7 +53,7 @@ The close button hides the companion until Termi restarts. To reopen it, toggle 
 
 [Watch the native preview video](../assets/agent-sessions.mp4). Recorded with example sessions; no commands were executed. The GIF and video are silent.
 
-Expand the companion and choose `agents` to inspect sessions across Termi panes. When agents need input, the compact companion shows a clickable `!` count. A Liquid Glass panel shows session cards, progress and focused permission requests. `Open in Termi` returns to the selected pane. The panel fits up to three cards per page, with fewer cards on short displays and previous/next controls when needed. ↑↓ selects sessions, Tab moves between controls, and Esc or ⌘W closes the panel. Arrow keys scroll normally when the requested command has focus.
+Press ⌘J to open the agents window, and ⌘J again to hide it. Both presses work while the window has focus. Or expand the companion and choose `agents`. The shortcuts work while Termi or the agents window is focused, not from other apps. Use the window to inspect sessions across Termi panes. When agents need input, the compact companion shows a clickable `!` count. A Liquid Glass panel shows session cards, progress and focused permission requests. `Open in Termi` returns to the selected pane. The panel fits up to three cards per page, with fewer cards on short displays and previous/next controls when needed. ↑↓ selects sessions, Tab moves between controls, and Esc or ⌘W closes the panel. Arrow keys scroll normally when the requested command has focus.
 
 The panel opens beneath the companion and keeps it expanded until dismissal. It uses native Liquid Glass, SF typography, status badges and a visual-effect fallback on older macOS versions. Its entrance can reverse immediately; Reduce Motion removes travel. Reduce Transparency supplies an opaque surface and Increase Contrast strengthens its outline.
 
@@ -126,7 +126,7 @@ Claude Code example (`~/.claude/settings.json`):
 ## Build
 
 - Dev: `cargo run`
-- Companion development: `bun install --frozen-lockfile`, `bun run typecheck`, `bun run companion:test`, `bun run companion:build`. The generated JavaScript is committed and embedded in the Rust binary, so installed apps and `cargo run` need no JavaScript runtime. Rebuild it after changing companion TypeScript. `bun run companion:smoke` checks AppKit artwork extraction, button actions and caffeinate start/stop on a logged-in macOS desktop.
+- Companion development: `bun install --frozen-lockfile`, `bun run typecheck`, `bun run companion:test`, `bun run companion:build`. The generated JavaScript is committed and embedded in the Rust binary, so installed apps and `cargo run` need no JavaScript runtime. Rebuild it after changing companion TypeScript. `bun run companion:smoke` checks button actions, shortcuts and caffeinate start/stop on a logged-in macOS desktop.
 - Release: every push to `main` runs tests and builds an Apple Silicon app, publishes `Termi.zip` to a GitHub production release, and commits its version and SHA-256 to `Casks/termi.rb`. The version uses Cargo's major/minor and adds the workflow run number to its patch. The cask update uses GitHub's token, so it does not trigger another release. Failed runs can be rerun from Actions.
 - Local bundle: `sh scripts/bundle.sh` builds `dist/Termi.app` and `dist/Termi.zip`, then updates `Casks/termi.rb`. Set `RELEASE_VERSION` to override the Cargo version.
 - Set `SIGNING_IDENTITY` to your certificate name or SHA-1 to sign the local bundle. Without it, bundles use ad hoc signing. Downloads need a Developer ID Application certificate and notarisation to pass Gatekeeper.

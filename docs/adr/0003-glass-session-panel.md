@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-12-07
 Deciders: Leo for Liquid Glass and removal of the terminal preview; Codex for implementation
 Supersedes: [ADR 0002](0002-companion-session-actions.md)
+Partly superseded-by: [ADR 0006](0006-remove-music-add-companion-shortcuts.md), music controls only
 
 ## Context
 

@@ -62,11 +62,11 @@ test('material fades independently, reverses continuously, and respects reduced 
   expect(advanceReveal(state, false, 1 / 30, true)).toEqual({ value: 0, velocity: 0 });
 });
 
-test('idle hides wings and music-free expansion leaves no empty music section', () => {
+test('idle hides wings and expansion holds only the awake controls', () => {
   const anchor = islandAnchor(builtIn);
   expect(islandGeometry(anchor, 0, { activity: false }).width).toBe(220);
   expect(islandGeometry(anchor, 0, { activity: false }).height).toBe(38);
-  expect(islandGeometry(anchor, 1, { music: false }).height).toBe(132);
+  expect(islandGeometry(anchor, 1).height).toBe(132);
 });
 
 test('hover geometry reaches 90 percent within 220 milliseconds', () => {
@@ -79,7 +79,7 @@ test('hour-long timers fit beside avatars, above expanded controls on displays w
   const anchor = { centre: 1680, top: 1852, notchHeight: 0, notchWidth: 0 };
   for (const measuredWidth of [32, 49, 63, 77]) {
     const required = agentStatusLayout(300, measuredWidth, 0, 0).requiredWing;
-    const compactGeometry = islandGeometry(anchor, 0, { music: false, activity: true, statusWidth: required });
+    const compactGeometry = islandGeometry(anchor, 0, { activity: true, statusWidth: required });
     const compact = agentStatusLayout(compactGeometry.width, measuredWidth, 0, 0);
     expect(compact.avatarX).toBeGreaterThanOrEqual(12);
     expect(compact.timerWidth).toBeGreaterThan(measuredWidth);

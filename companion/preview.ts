@@ -40,10 +40,9 @@ const publish = async () => {
   await atomic('sessions', { updated: Date.now(), sessions, speech: false });
   await atomic('tasks', `active 1\n${sessions.map(session => `${session.id} ${session.state}`).join('\n')}\n`);
 };
-await atomic('media-state.json', {});
 await publish();
 const source = await readFile(resolve('companion/generated/companion.js'), 'utf8');
-const args = [directory, String(process.pid), '--preview', '--review', '--recording-preview', `--state=${join(directory, 'media-state.json')}`];
+const args = [directory, String(process.pid), '--preview', '--review', '--recording-preview'];
 const script = join(directory, 'preview.js');
 await writeFile(script, `${source}\nfunction run() { return globalThis.runCompanion(${JSON.stringify(args)}); }\n`);
 const compile = Bun.spawn(['/usr/bin/osacompile', '-l', 'JavaScript', '-o', app, script], { stdout: 'inherit', stderr: 'inherit' });

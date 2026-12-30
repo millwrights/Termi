@@ -32,6 +32,8 @@ const ITEMS: &[(&str, &str, &str, Pick)] = &[
     ("Shell", "Close Tab", "w", Pick::Action(Action::CloseTab)),
     ("Shell", "Rename Tab", "r", Pick::Action(Action::RenameTab)),
     ("View", "Toggle Board", "g", Pick::Action(Action::ToggleBoard)),
+    ("View", "Toggle Agent Sessions", "j", Pick::Action(Action::ToggleAgents)),
+    ("View", "Toggle Keep Awake", "K", Pick::Action(Action::ToggleAwake)),
     ("View", "New Board Note", "n", Pick::Action(Action::NewNote)),
     ("View", "Fit Board", "0", Pick::Action(Action::FitBoard)),
     ("View", "Toggle Tree", "b", Pick::Action(Action::ToggleTree)),

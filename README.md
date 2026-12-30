@@ -64,7 +64,7 @@ Open a Markdown file to read it in place, switch to source to edit it, or add no
   <img src="assets/agent-panel.png" alt="Termi's native companion displaying agent sessions" width="680">
 </p>
 
-The companion also controls Apple Music and Spotify, and can keep your Mac awake while work runs. It follows the active player and uses album colours in glass wave mode.
+Press <kbd>⌘J</kbd> to show or hide your agent sessions, and <kbd>⇧⌘K</kbd> to keep your Mac awake while work runs.
 
 ## Make it yours
 
@@ -92,6 +92,8 @@ Launch Termi, open your shell and run an agent you already use. The [user guide]
 | `⌘T` / `⌘W` | Open or close a tab |
 | `⌘D` / `⌘⇧D` | Split right / split down |
 | `⌘1`–`⌘9` | Jump to a tab |
+| `⌘J` | Show or hide agent sessions |
+| `⇧⌘K` | Keep the Mac awake, on or off |
 | `⌘B` | Toggle the file tree |
 | `⌘,` | Open settings |
 | `⌘E` | Switch between Markdown preview and source |

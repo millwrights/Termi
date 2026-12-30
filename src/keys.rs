@@ -14,6 +14,8 @@ pub enum Action {
     SplitDown,
     ToggleTree,
     ToggleBoard,
+    ToggleAgents,
+    ToggleAwake,
     Settings,
     NewNote,
     FitBoard,
@@ -23,7 +25,7 @@ pub enum Action {
     SendNotes,
 }
 
-pub const ACTIONS: [Action; 14] = [
+pub const ACTIONS: [Action; 16] = [
     Action::NewTab,
     Action::CloseTab,
     Action::RenameTab,
@@ -31,6 +33,8 @@ pub const ACTIONS: [Action; 14] = [
     Action::SplitDown,
     Action::ToggleTree,
     Action::ToggleBoard,
+    Action::ToggleAgents,
+    Action::ToggleAwake,
     Action::Settings,
     Action::NewNote,
     Action::FitBoard,
@@ -50,6 +54,8 @@ impl Action {
             Action::SplitDown => "split_down",
             Action::ToggleTree => "toggle_tree",
             Action::ToggleBoard => "toggle_board",
+            Action::ToggleAgents => "toggle_agents",
+            Action::ToggleAwake => "toggle_awake",
             Action::Settings => "settings",
             Action::NewNote => "new_note",
             Action::FitBoard => "fit_board",
@@ -68,7 +74,9 @@ impl Action {
             Action::SplitRight => "split right",
             Action::SplitDown => "split down",
             Action::ToggleTree => "toggle file tree",
-            Action::ToggleBoard => "toggle session board",
+            Action::ToggleBoard => "toggle terminal board",
+            Action::ToggleAgents => "toggle agent sessions",
+            Action::ToggleAwake => "toggle keep awake",
             Action::Settings => "settings",
             Action::NewNote => "new board note",
             Action::FitBoard => "fit board",
@@ -91,6 +99,8 @@ impl Action {
             Action::SplitDown => vec![cmd_shift(Key::D), cmd_shift(Key::Backslash)],
             Action::ToggleTree => vec![cmd(Key::B)],
             Action::ToggleBoard => vec![cmd(Key::G)],
+            Action::ToggleAgents => vec![cmd(Key::J)],
+            Action::ToggleAwake => vec![cmd_shift(Key::K)],
             Action::Settings => vec![cmd(Key::Comma)],
             Action::NewNote => vec![cmd(Key::N)],
             Action::FitBoard => vec![cmd(Key::Num0)],
@@ -253,6 +263,20 @@ impl Binding {
         };
         (ch, mask)
     }
+}
+
+/// The binding as an AppKit key event reports it: possible characters, and modifier bits including shift.
+#[cfg(target_os = "macos")]
+pub fn event_match(binding: &Binding) -> (Vec<String>, usize) {
+    let Some(info) = key_info(binding.key) else { return (Vec::new(), 0) };
+    let mut chars = vec![info.eq];
+    chars.extend(info.shifted);
+    // The delete key types DEL, but its menu equivalent is backspace.
+    if binding.key == Key::Backspace {
+        chars.push("\u{7f}".into());
+    }
+    let shift = if binding.mods.shift { 1 << 17 } else { 0 };
+    (chars, binding.equivalent().1 | shift)
 }
 
 struct KeyInfo {
@@ -573,6 +597,16 @@ mod tests {
         assert_eq!(keys.primary(Action::SendNotes).equivalent(), ("\r".into(), CMD));
         let digit = Binding::new(Key::Num5, Mods::CMD_SHIFT);
         assert_eq!(digit.equivalent(), ("5".into(), CMD | SHIFT));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn event_match_keeps_shift_and_both_characters() {
+        let keys = Keymap::default();
+        assert_eq!(event_match(&keys.primary(Action::ToggleAgents)), (vec!["j".into(), "J".into()], 1 << 20));
+        assert_eq!(event_match(&keys.primary(Action::ToggleAwake)), (vec!["k".into(), "K".into()], (1 << 20) | (1 << 17)));
+        let delete = Binding::new(Key::Backspace, Mods::CMD);
+        assert_eq!(event_match(&delete).0, ["\u{8}", "\u{7f}"]);
     }
 
     #[test]

@@ -90,6 +90,12 @@ const SF_MONO_BOLD: &str =
 /// Row index of the font choice, which opens the picker on Enter.
 pub const FONT_ROW: usize = 2;
 
+/// Row of the companion switch, opened when a companion shortcut is pressed while it is off.
+#[cfg(target_os = "macos")]
+pub fn companion_row() -> usize {
+    ROWS.iter().position(|(key, _)| *key == "companion").unwrap_or(0)
+}
+
 /// (key, label). Add a field, a row here and an arm in `get`/`set`/`step` to add an option.
 const ROWS: &[(&str, &str)] = &[
     (
@@ -106,7 +112,7 @@ const ROWS: &[(&str, &str)] = &[
     #[cfg(target_os = "macos")]
     ("crt", "CRT filter"),
     #[cfg(target_os = "macos")]
-    ("companion", "music and caffeinate companion"),
+    ("companion", "agents and keep awake companion"),
     #[cfg(target_os = "macos")]
     ("speech", "speak agent updates locally"),
     ("editor", "open tree files in"),

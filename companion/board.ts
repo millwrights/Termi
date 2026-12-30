@@ -356,6 +356,7 @@ export function createSessionBoard(writeAction: (action: object) => void) {
       panel.setFrameOrigin($.NSMakePoint(origin.x, origin.y + 8 * (1 - reveal.value)));
       panel.makeKeyAndOrderFront(null); focusSelected();
     },
+    toggle(value?: { centre: number; top: number }) { if (open) dismiss(); else api.show(value); },
     anchor(value: { centre: number; top: number }) {
       if (panel.isVisible && (anchor?.centre !== value.centre || anchor?.top !== value.top)) { anchor = value; arrange(); }
     },

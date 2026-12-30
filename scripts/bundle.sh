@@ -21,7 +21,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>Termi</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Termi reads the current song and album artwork, and controls playback in your music player.</string>
+  <key>NSAppleEventsUsageDescription</key><string>A program running in Termi wants to control another app.</string>
   <key>NSServices</key>
   <array><dict>
     <key>NSMenuItem</key><dict><key>default</key><string>Open in Termi</string></dict>
