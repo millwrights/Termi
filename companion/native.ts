@@ -375,6 +375,16 @@ export function run(argv: string[]): void {
         board.tick(now + 112, true);
         if (board.smokeState().alpha !== 1) throw new Error('Reduce Motion must present board without travel');
         if (!board.smokeState().previousHidden) throw new Error('One session must not show pagination');
+        for (const open of [() => board.smokeClick(0), () => board.handleEvent(key(36, 0, '\r'))]) {
+          write(`${directory}/action`, '{}');
+          open();
+          const sent = JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(`${directory}/action`, $.NSUTF8StringEncoding, null)));
+          if (sent.kind !== 'focus' || sent.id !== fixture.sessions[0].id) throw new Error('Session card did not open its tab');
+          board.tick(now + 116, true);
+          if (board.smokeState().visible) throw new Error('Opening a session must close the board');
+          board.show();
+          board.tick(now + 120, true);
+        }
         board.handleEvent(key(125));
         if (board.smokeState().selected !== fixture.sessions[0].id) throw new Error('Arrow keys did not select a session');
         const focusBefore = board.smokeState().focused;

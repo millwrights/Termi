@@ -205,6 +205,7 @@ export function createSessionBoard(writeAction: (action: object) => void) {
     writeError = '';
     command.scrollRangeToVisible($.NSMakeRange(0, 0));
   };
+  const openSelected = () => { if (selected && send({ kind: 'focus', id: selected.id })) dismiss(); };
   const respond = (choice: 'allow' | 'deny') => {
     const current = snapshot.sessions.find(session => session.id === selected?.id);
     const approval = current && approvalFor(current);
@@ -218,10 +219,10 @@ export function createSessionBoard(writeAction: (action: object) => void) {
   ObjC.registerSubclass({ name: 'TermiSessionActions', superclass: 'NSObject', methods: {
     'act:': { types: ['void', ['id']], implementation(sender: any) {
       const tag = Number(sender.tag);
-      if (tag >= 100 && tag < 103) select(snapshot.sessions[page * rowsPerPage + tag - 100]);
+      if (tag >= 100 && tag < 103) { select(snapshot.sessions[page * rowsPerPage + tag - 100]); openSelected(); }
       else if (tag === 1) respond('allow');
       else if (tag === 2) respond('deny');
-      else if (tag === 3 && selected) { if (send({ kind: 'focus', id: selected.id })) dismiss(); }
+      else if (tag === 3) openSelected();
       else if (tag === 4) dismiss();
       else if (tag === 5) page = Math.max(0, page - 1);
       else if (tag === 6) page = Math.min(Math.max(0, Math.ceil(snapshot.sessions.length / rowsPerPage) - 1), page + 1);
@@ -300,7 +301,7 @@ export function createSessionBoard(writeAction: (action: object) => void) {
       row.enabled = fresh;
       row.needsDisplay = true;
       row.setAccessibilityLabel(session ? `${session.id === selected?.id ? 'Selected, ' : ''}${providerName(session)}, ${session.label}, ${session.state}, ${session.cwd}` : '');
-      row.toolTip = session ? `${session.label}\n${session.cwd}` : '';
+      row.toolTip = session ? `Open in Termi\n${session.label}\n${session.cwd}` : '';
     });
     const current = sessions.find(session => session.id === selected?.id);
     const unchanged = current && current.token === selected?.token;
@@ -398,7 +399,8 @@ export function createSessionBoard(writeAction: (action: object) => void) {
       material.cacheDisplayInRectToBitmapImageRep(material.bounds, bitmap);
       bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).writeToFileAtomically(path, true);
     },
-    smokeSelect(index: number) { rows[index].performClick(null); },
+    smokeSelect(index: number) { select(snapshot.sessions[page * rowsPerPage + index]); refresh(); focusSelected(); },
+    smokeClick(index: number) { rows[index].performClick(null); },
     smokePress(path: string) { allow.highlight(true); api.snapshot(path); allow.highlight(false); },
     smokeState() { return { allow: Boolean(allow.enabled), deny: Boolean(deny.enabled), message: ObjC.unwrap(message.stringValue), selected: selected?.id,
       height: Number(panel.frame.size.height), rowsPerPage, previousHidden: Boolean(previous.hidden), alpha: Number(panel.alphaValue), visible: Boolean(panel.isVisible),
@@ -416,6 +418,8 @@ export function createSessionBoard(writeAction: (action: object) => void) {
         select(snapshot.sessions[Math.max(0, Math.min(snapshot.sessions.length - 1, index + (key === 125 ? 1 : -1)))]);
         refresh(); focusSelected(); return true;
       }
+      const row = rows.find(control => panel.firstResponder.isEqual(control));
+      if (modifiers === 0 && [36, 76].includes(key) && row) { row.performClick(null); return true; }
       if ((modifiers === 0 || modifiers === Number($.NSEventModifierFlagShift)) && key === 48) {
         const available = controls.filter(control => !control.hidden && (control === command || control.enabled));
         const index = available.findIndex(control => panel.firstResponder.isEqual(control));

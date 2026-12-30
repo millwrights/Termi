@@ -618,6 +618,10 @@
       writeError = "";
       command.scrollRangeToVisible($.NSMakeRange(0, 0));
     };
+    const openSelected = () => {
+      if (selected && send({ kind: "focus", id: selected.id }))
+        dismiss();
+    };
     const respond = (choice) => {
       const current = snapshot.sessions.find((session) => session.id === selected?.id);
       const approval = current && approvalFor(current);
@@ -632,16 +636,16 @@
     ObjC.registerSubclass({ name: "TermiSessionActions", superclass: "NSObject", methods: {
       "act:": { types: ["void", ["id"]], implementation(sender) {
         const tag = Number(sender.tag);
-        if (tag >= 100 && tag < 103)
+        if (tag >= 100 && tag < 103) {
           select(snapshot.sessions[page * rowsPerPage + tag - 100]);
-        else if (tag === 1)
+          openSelected();
+        } else if (tag === 1)
           respond("allow");
         else if (tag === 2)
           respond("deny");
-        else if (tag === 3 && selected) {
-          if (send({ kind: "focus", id: selected.id }))
-            dismiss();
-        } else if (tag === 4)
+        else if (tag === 3)
+          openSelected();
+        else if (tag === 4)
           dismiss();
         else if (tag === 5)
           page = Math.max(0, page - 1);
@@ -745,7 +749,8 @@
         row.enabled = fresh;
         row.needsDisplay = true;
         row.setAccessibilityLabel(session ? `${session.id === selected?.id ? "Selected, " : ""}${providerName(session)}, ${session.label}, ${session.state}, ${session.cwd}` : "");
-        row.toolTip = session ? `${session.label}
+        row.toolTip = session ? `Open in Termi
+${session.label}
 ${session.cwd}` : "";
       });
       const current = sessions.find((session) => session.id === selected?.id);
@@ -890,6 +895,11 @@ Open the session to continue your work.`;
         bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).writeToFileAtomically(path, true);
       },
       smokeSelect(index) {
+        select(snapshot.sessions[page * rowsPerPage + index]);
+        refresh();
+        focusSelected();
+      },
+      smokeClick(index) {
         rows[index].performClick(null);
       },
       smokePress(path) {
@@ -928,6 +938,11 @@ Open the session to continue your work.`;
           select(snapshot.sessions[Math.max(0, Math.min(snapshot.sessions.length - 1, index + (key === 125 ? 1 : -1)))]);
           refresh();
           focusSelected();
+          return true;
+        }
+        const row = rows.find((control) => panel.firstResponder.isEqual(control));
+        if (modifiers === 0 && [36, 76].includes(key) && row) {
+          row.performClick(null);
           return true;
         }
         if ((modifiers === 0 || modifiers === Number($.NSEventModifierFlagShift)) && key === 48) {
@@ -1373,6 +1388,18 @@ Open the session to continue your work.`;
             throw new Error("Reduce Motion must present board without travel");
           if (!board.smokeState().previousHidden)
             throw new Error("One session must not show pagination");
+          for (const open of [() => board.smokeClick(0), () => board.handleEvent(key(36, 0, "\r"))]) {
+            write(`${directory}/action`, "{}");
+            open();
+            const sent = JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(`${directory}/action`, $.NSUTF8StringEncoding, null)));
+            if (sent.kind !== "focus" || sent.id !== fixture.sessions[0].id)
+              throw new Error("Session card did not open its tab");
+            board.tick(now + 116, true);
+            if (board.smokeState().visible)
+              throw new Error("Opening a session must close the board");
+            board.show();
+            board.tick(now + 120, true);
+          }
           board.handleEvent(key(125));
           if (board.smokeState().selected !== fixture.sessions[0].id)
             throw new Error("Arrow keys did not select a session");

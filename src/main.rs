@@ -369,6 +369,21 @@ impl App {
         }
     }
 
+    /// Shows the tab picked in the agents window, closing whatever covers it. Unsaved edits stay open.
+    #[cfg(target_os = "macos")]
+    fn open_session(&mut self, ctx: &egui::Context, id: u64) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else { return };
+        self.active = index;
+        self.settings_open = None;
+        self.font_picker = None;
+        self.renaming = None;
+        self.tree_focus = false;
+        if self.editor.as_ref().is_some_and(|editor| !editor.dirty()) {
+            self.editor = None;
+        }
+        self.focus_active(ctx);
+    }
+
     /// The agents window opens whether or not the companion is on. Keep awake needs the companion:
     /// while that is off its settings row opens instead, so the press is never silent.
     #[cfg(target_os = "macos")]
@@ -684,6 +699,20 @@ fn set_traffic_lights(opacity: f32) {
     }
 }
 
+/// Unlike `ViewportCommand::Focus`, also works while Termi is hidden or minimised.
+#[cfg(target_os = "macos")]
+fn bring_forward() {
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    app.unhide(None);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    for window in app.windows().iter().filter(|window| window.canBecomeMainWindow() || window.isMiniaturized()) {
+        window.deminiaturize(None);
+        window.makeKeyAndOrderFront(None);
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 fn set_traffic_lights(_: f32) {}
 
@@ -790,16 +819,11 @@ impl eframe::App for App {
             if self.settings.companion && self.companion.is_none() && !cfg!(test) {
                 self.companion = Some(companion::Companion::start(true));
             }
+            let mut opened = None;
             if let Some(companion) = self.companion.as_mut() {
                 let tasks: Vec<_> = self.tabs.iter().filter(|t| t.agent.is_some()).map(|t| (t.id,t.state)).collect();
                 if let Some(id) = companion.take_action(&mut self.tabs) {
-                    if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
-                        self.active = index;
-                        self.board.reveal = Some(id);
-                        ctx.memory_mut(|memory| memory.request_focus(pane_id(id)));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
+                    opened = Some(id);
                 }
                 companion.publish_commands(&self.settings.keys);
                 companion.publish_tasks(self.tabs.get(self.active).map(|t| t.id), &tasks);
@@ -819,6 +843,10 @@ impl eframe::App for App {
                     }).unwrap_or_default();
                     companion.publish_avatar(&wire);
                 }
+            }
+            if let Some(id) = opened {
+                self.open_session(ctx, id);
+                bring_forward();
             }
         }
         if ctx.input(|i| i.viewport().visible()) == Some(false) {
@@ -2233,14 +2261,8 @@ mod tests {
         assert_eq!(text, "**café** todo");
     }
 
-    #[test]
-    fn board_header_tracks_pointer_without_moving_camera() {
-        let area = egui::Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-        let mut board = board::Board::default();
-        let id = board.add_note(area);
-        let item = board::Item::Note(id);
-        let original = board.frame(item).unwrap();
-        let app = App {
+    fn bare_app(board: board::Board) -> App {
+        App {
             tabs: Vec::new(),
             active: 0,
             screens: Vec::new(),
@@ -2265,7 +2287,47 @@ mod tests {
             last_poll: Instant::now(),
             welcome: 0,
             session_saved: String::new(),
-        };
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opening_a_session_uncovers_its_tab_but_keeps_unsaved_edits() {
+        let ctx = egui::Context::default();
+        let mut app = bare_app(Default::default());
+        for id in [u64::MAX - 11, u64::MAX - 12] {
+            app.tabs.push(Tab::spawn(id, std::env::temp_dir(), "/bin/sh", &ctx).unwrap());
+            app.screens.push(Layout::Leaf(id));
+        }
+        let file = std::env::temp_dir().join(format!("termi-open-session-{}.txt", std::process::id()));
+        std::fs::write(&file, "text").unwrap();
+        app.settings_open = Some(0);
+        app.editor = Some(Editor::open(file.clone()).unwrap());
+        app.open_session(&ctx, u64::MAX - 12);
+        assert_eq!(app.active, 1);
+        assert!(app.settings_open.is_none() && app.editor.is_none());
+        assert_eq!(app.board.reveal, Some(u64::MAX - 12));
+
+        let mut edited = Editor::open(file.clone()).unwrap();
+        edited.type_text("!");
+        assert!(edited.dirty());
+        app.editor = Some(edited);
+        app.open_session(&ctx, u64::MAX - 11);
+        assert_eq!(app.active, 0);
+        assert!(app.editor.is_some(), "unsaved edits stay open");
+        app.open_session(&ctx, 1);
+        assert_eq!(app.active, 0, "a closed tab changes nothing");
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn board_header_tracks_pointer_without_moving_camera() {
+        let area = egui::Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut board = board::Board::default();
+        let id = board.add_note(area);
+        let item = board::Item::Note(id);
+        let original = board.frame(item).unwrap();
+        let app = bare_app(board);
         let mut harness = egui_kittest::Harness::builder()
             .with_size(area.size())
             .build_ui_state(

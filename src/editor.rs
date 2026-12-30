@@ -57,6 +57,11 @@ impl Editor {
         self.text != self.saved
     }
 
+    #[cfg(test)]
+    pub fn type_text(&mut self, text: &str) {
+        self.text.push_str(text);
+    }
+
     pub fn navigate(&mut self, path: PathBuf) {
         if self.dirty() {
             self.status = "unsaved changes — ⌘S to save, or esc twice to discard before opening another file".into();
