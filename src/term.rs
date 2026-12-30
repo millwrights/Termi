@@ -298,6 +298,17 @@ impl Tab {
         }
     }
 
+    /// Selects the word under `p`. Quotes, brackets, colons and spaces end a word, so paths stay whole.
+    pub fn select_word(&self, p: Pos2, origin: Pos2, cell: &Cell) {
+        let mut t = self.term.lock();
+        let (point, side) = to_point(&t, p, origin, cell);
+        t.selection = Some(Selection::new(SelectionType::Semantic, point, side));
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.term.lock().selection_to_string()
+    }
+
     /// Wheel movement over the pane, positive = up. `p` is the pointer.
     pub fn scroll(&self, lines: i32, p: Pos2, origin: Pos2, cell: &Cell) {
         let mut term = self.term.lock();

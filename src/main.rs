@@ -1629,7 +1629,7 @@ impl App {
                         tab.paste(&s);
                     }
                     egui::Event::Copy => {
-                        if let Some(s) = tab.term.lock().selection_to_string() {
+                        if let Some(s) = tab.selected_text() {
                             ctx.copy_text(s);
                         }
                     }
@@ -1655,18 +1655,7 @@ impl App {
             }
         }
 
-        if resp.drag_started() {
-            let start = ctx.input(|i| i.pointer.press_origin()).unwrap_or(rect.min);
-            tab.start_selection(start, origin, cell);
-        }
-        if resp.dragged() {
-            if let Some(p) = resp.interact_pointer_pos() {
-                tab.update_selection(p, origin, cell);
-            }
-        }
-        if resp.clicked() {
-            tab.term.lock().selection = None;
-        }
+        select_with_mouse(tab, &resp, origin, cell);
 
         // drops: tree rows and Finder files
         if let Some(path) = resp.dnd_release_payload::<PathBuf>() {
@@ -1698,6 +1687,31 @@ impl App {
                 egui::Stroke::new(1.0, foreground()),
                 egui::StrokeKind::Inside,
             );
+        }
+    }
+}
+
+/// Drag selects text, a double click selects a word, a click clears. A finished selection is copied.
+fn select_with_mouse(tab: &Tab, resp: &egui::Response, origin: Pos2, cell: &Cell) {
+    let pointer = resp.interact_pointer_pos();
+    if resp.drag_started() {
+        let start = resp.ctx.input(|i| i.pointer.press_origin()).unwrap_or(origin);
+        tab.start_selection(start, origin, cell);
+    }
+    // The release counts too: a quick drag can move and let go in one frame.
+    if let Some(p) = pointer.filter(|_| resp.dragged() || resp.drag_stopped()) {
+        tab.update_selection(p, origin, cell);
+    }
+    if resp.clicked() {
+        tab.term.lock().selection = None;
+    }
+    if let Some(p) = pointer.filter(|_| resp.double_clicked()) {
+        tab.select_word(p, origin, cell);
+    }
+    if resp.drag_stopped() || resp.double_clicked() {
+        // Blank selections leave the clipboard alone.
+        if let Some(text) = tab.selected_text().filter(|s| !s.trim().is_empty()) {
+            resp.ctx.copy_text(text);
         }
     }
 }
@@ -2773,6 +2787,72 @@ mod tests {
         drag(&mut h, 100.0, 100.0);
         let (history, offset) = h.state().0.scrollback();
         assert!((offset as f32 / history as f32 - 0.5).abs() < 0.05, "track press jumps");
+    }
+
+    #[test]
+    fn mouse_selection_copies_itself() {
+        use alacritty_terminal::vte::ansi::Processor;
+        let tab = Tab::spawn(u64::MAX - 8, std::env::temp_dir(), "/bin/cat", &egui::Context::default()).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 200.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, (tab, copied): &mut (Tab, Vec<String>)| {
+                let pane = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 200.0));
+                let resp = ui.interact(pane, pane_id(tab.id), Sense::click_and_drag());
+                select_with_mouse(tab, &resp, pos2(0.0, 0.0), &Cell { w: 10.0, h: 20.0 });
+                copied.extend(ui.ctx().output(|o| o.commands.clone()).into_iter().filter_map(|c| match c {
+                    egui::OutputCommand::CopyText(s) => Some(s),
+                    _ => None,
+                }));
+            },
+            (tab, Vec::new()),
+        );
+        h.run();
+        // home first: the program may already have printed
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *h.state().0.term.lock(), b"\x1b[2J\x1b[Hopen src/main.rs:12 now\r\n");
+        let press = |h: &mut egui_kittest::Harness<(Tab, Vec<String>)>, p: Pos2, pressed: bool| {
+            h.event(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        };
+        let click = |h: &mut egui_kittest::Harness<(Tab, Vec<String>)>, p: Pos2, times: usize| {
+            h.hover_at(p);
+            for _ in 0..times {
+                press(h, p, true);
+                h.step();
+                press(h, p, false);
+                h.step();
+            }
+            // let the double click window pass
+            h.run_steps(60);
+        };
+        let word = pos2(85.0, 10.0);
+        click(&mut h, word, 1);
+        assert!(h.state().1.is_empty(), "one click copies nothing");
+
+        click(&mut h, word, 2);
+        assert_eq!(h.state().1, ["src/main.rs"]);
+        assert_eq!(h.state().0.selected_text().as_deref(), Some("src/main.rs"), "stays selected");
+
+        click(&mut h, word, 1);
+        assert_eq!(h.state().0.selected_text(), None, "a click clears");
+
+        // the release itself carries the last move
+        h.hover_at(pos2(1.0, 10.0));
+        press(&mut h, pos2(1.0, 10.0), true);
+        h.step();
+        h.hover_at(pos2(21.0, 10.0));
+        h.step();
+        assert_eq!(h.state().1.len(), 1, "nothing is copied mid-drag");
+        press(&mut h, pos2(39.0, 10.0), false);
+        h.run_steps(60);
+        assert_eq!(h.state().1, ["src/main.rs", "open"]);
+
+        // blank cells keep what was copied
+        click(&mut h, pos2(405.0, 110.0), 2);
+        assert_eq!(h.state().1.len(), 2);
     }
 
     #[test]

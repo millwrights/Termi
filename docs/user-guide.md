@@ -36,6 +36,10 @@ Agent notifications use Termi's name and icon. macOS asks for permission when Te
 
 Glass mode supports wave or still light. In settings, glass opacity ranges from 0.0 clear to 1.0 solid; ←→ adjusts by 0.01. The default is 0.86.
 
+### Selecting and copying
+
+Drag over terminal text to select it. Letting go copies it to the clipboard. Double-click a word to select and copy it; paths stay whole. A selection of only blanks copies nothing, and a click clears the selection. ⌘C copies it again.
+
 ### Scrolling
 
 A pane with output above the screen shows a scroll bar at its right edge. Drag it, click the track to jump, or use the wheel. Typing returns to the live screen.
