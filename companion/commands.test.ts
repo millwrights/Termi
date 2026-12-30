@@ -23,8 +23,8 @@ test('bindings match modifiers exactly and ignore caps lock', () => {
 
 test('partial and malformed command files are rejected', () => {
   expect(parseCommands(JSON.stringify(noCommands))).toEqual(noCommands);
-  for (const invalid of ['', 'null', '{}', '{"agents":1}', '{"agents":-1,"awake":0,"keys":{"agents":[],"awake":[]}}',
-    '{"agents":0,"awake":0,"keys":{"agents":[{"chars":"j","mods":0}],"awake":[]}}']) {
+  for (const invalid of ['', 'null', '{}', '{"agents":1}', '{"agents":0,"awake":0,"keys":{"agents":[],"awake":[]}}', '{"agents":-1,"anywhere":0,"awake":0,"keys":{"agents":[],"awake":[]}}',
+    '{"agents":0,"anywhere":0,"awake":0,"keys":{"agents":[{"chars":"j","mods":0}],"awake":[]}}']) {
     expect(() => parseCommands(invalid)).toThrow();
   }
 });

@@ -93,6 +93,7 @@ Launch Termi, open your shell and run an agent you already use. The [user guide]
 | `⌘D` / `⌘⇧D` | Split right / split down |
 | `⌘1`–`⌘9` | Jump to a tab |
 | `⌘J` | Show or hide agent sessions |
+| `⌃⌥⌘J` | Same, from any app and on any monitor |
 | `⇧⌘K` | Keep the Mac awake, on or off |
 | `⌘B` | Toggle the file tree |
 | `⌘,` | Open settings |

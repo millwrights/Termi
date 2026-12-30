@@ -25,6 +25,9 @@ export function run(argv: string[]): void {
 
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy(argv.includes('--review') ? $.NSApplicationActivationPolicyRegular : $.NSApplicationActivationPolicyAccessory);
+  // Hidden most of the time, but shortcuts must still act at once: opt out of App Nap.
+  const activity = $.NSProcessInfo.processInfo.beginActivityWithOptionsReason(
+    $.NSActivityUserInitiatedAllowingIdleSystemSleep, 'Agent session shortcuts');
   let awake: Awake;
   let awakeTask: any;
   let lastTaskPoll = 0;
@@ -42,6 +45,9 @@ export function run(argv: string[]): void {
   let avatarError = '';
   let expanded = false;
   let pinned = startsExpanded(argv);
+  // Off in settings: this process then only hosts the agents window.
+  const companionAllowed = !argv.includes('--agents-only');
+  let companionShown = companionAllowed;
   let hoverUntil = 0;
   let height = pinned ? 94 : 44;
   let reveal = { value: pinned ? 1 : 0, velocity: 0 };
@@ -93,8 +99,24 @@ export function run(argv: string[]): void {
       Number($.NSProcessInfo.processInfo.processIdentifier), minutes));
     awake = { until: minutes === undefined ? null : Date.now() + minutes * 60_000 };
   };
+  const showCompanion = (on: boolean) => {
+    companionShown = on;
+    if (on) panel.orderFrontRegardless; else panel.orderOut(null);
+  };
   // Shortcut feedback: the panel opens long enough to read the state or pick a duration.
-  const toggleAwake = () => { setAwake(!awake); hoverUntil = Date.now() + 2500; };
+  const toggleAwake = () => {
+    if (!companionAllowed) return;
+    setAwake(!awake);
+    showCompanion(true);
+    hoverUntil = Date.now() + 2500;
+  };
+  const closeCompanion = () => {
+    setAwake(false);
+    pinned = false;
+    hoverUntil = 0;
+    if (board.isAttached()) board.close();
+    showCompanion(false);
+  };
 
   ObjC.registerSubclass({
     name: 'TermiCompanionActions', superclass: 'NSObject', methods: {
@@ -104,7 +126,7 @@ export function run(argv: string[]): void {
           if (action >= 20 && action <= 24) {
             setAwake(action !== 24, [undefined, 25, 60, 120][action - 20]);
           } else if (action === 30) pinned = !pinned;
-          else if (action === 31) stopped = true;
+          else if (action === 31) closeCompanion();
           else if (action === 32) board.show(boardAnchor());
           else if (action === 33 && avatarTarget !== undefined) sendAction({ kind: 'focus', id: avatarTarget });
         } catch (error) { console.log('termi companion action: ' + String(error)); }
@@ -252,7 +274,7 @@ export function run(argv: string[]): void {
   const awakeLabel = label();
   awakeLabel.textColor = $.NSColor.colorWithCalibratedWhiteAlpha(1, 0.65);
   const pin = button('', 30, 'Keep panel expanded', 'pin');
-  const quit = button('', 31, 'Hide companion until Termi restarts', 'xmark');
+  const quit = button('', 31, 'Hide companion', 'xmark');
   const sessionsButton = button('agents', 32, 'Inspect agent sessions and permissions');
   sessionsButton.font = $.NSFont.monospacedSystemFontOfSizeWeight(11, $.NSFontWeightRegular);
   const pinImage = symbolImage('pin', 'Keep panel expanded', 12);
@@ -285,11 +307,11 @@ export function run(argv: string[]): void {
     if (!board.isVisible() || Number(event.type) !== Number($.NSEventTypeKeyDown)) return false;
     const char = ObjC.unwrap(event.charactersIgnoringModifiers) ?? '', modifiers = Number(event.modifierFlags);
     const agents = pressed(commands.keys.agents, char, modifiers);
-    if (!agents && !pressed(commands.keys.awake, char, modifiers)) return false;
-    if (!event.isARepeat) { if (agents) board.toggle(boardAnchor()); else toggleAwake(); }
+    if (!agents && !(companionAllowed && pressed(commands.keys.awake, char, modifiers))) return false;
+    if (!event.isARepeat) { if (agents) board.toggle(); else toggleAwake(); }
     return true;
   };
-  panel.orderFrontRegardless;
+  showCompanion(companionShown);
   try {
     while (!stopped && Date.now() < reviewDeadline && $.kill(parentPid, 0) === 0) {
       const now = Date.now();
@@ -300,7 +322,8 @@ export function run(argv: string[]): void {
           const next = parseCommands(ObjC.unwrap(data));
           const before = commands;
           commands = next;
-          if (toggled(before.agents, next.agents)) board.toggle(boardAnchor());
+          if (toggled(before.agents, next.agents)) board.toggle();
+          if (toggled(before.anywhere, next.anywhere)) board.toggle(true);
           if (toggled(before.awake, next.awake)) toggleAwake();
         }
       } catch (error) { console.log('termi companion command: ' + String(error)); }
@@ -309,7 +332,7 @@ export function run(argv: string[]): void {
           const data = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/sessions`, $.NSUTF8StringEncoding, null);
           const next = parseSessions(data && !data.isNil() ? ObjC.unwrap(data) : '{}');
           if (!freshSessions(next, now)) throw new Error('Stale sessions');
-          if (next.speech) {
+          if (next.speech && companionShown) {
             const updates = spokenUpdates(sessionSnapshot, next);
             if (updates.length) pendingSpeech = updates.slice(0, 3).join(' ').slice(0, 320);
           } else { pendingSpeech = ''; stop(speechTask); speechTask = undefined; }
@@ -428,11 +451,11 @@ export function run(argv: string[]): void {
         right: hasSafeArea ? rect(screen.auxiliaryTopRightArea) : empty });
       const current = islandGeometry(anchor, reveal.value, geometryOptions);
       const pointer = $.NSEvent.mouseLocation;
-      if (Number(pointer.x) >= current.x && Number(pointer.x) <= current.x + current.width
+      if (companionShown && Number(pointer.x) >= current.x && Number(pointer.x) <= current.x + current.width
         && Number(pointer.y) >= current.y && Number(pointer.y) <= anchor.top) {
         hoverUntil = now + 350;
       }
-      expanded = pinned || board.isVisible() || now < hoverUntil;
+      expanded = companionShown && (pinned || board.isAttached() || now < hoverUntil);
       if (motionStarted) expanded = now - motionStarted >= 200 && now - motionStarted < 1600;
       const dt = (now - lastFrame) / 1000;
       lastFrame = now;
@@ -548,16 +571,18 @@ export function run(argv: string[]): void {
         material.cacheDisplayInRectToBitmapImageRep(material.bounds, bitmap);
         bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary)
           .writeToFileAtomically(`${directory}/panel.png`, true);
-        write(`${directory}/state.json`, JSON.stringify({ awake, awakeRunning: Boolean(awakeTask?.isRunning), boardVisible: board.isVisible(), expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0 }));
+        write(`${directory}/state.json`, JSON.stringify({ awake, awakeRunning: Boolean(awakeTask?.isRunning), boardVisible: board.isVisible(), selected: board.smokeState().selected, companionVisible: Boolean(panel.isVisible), expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0 }));
         lastSnapshot = now;
       }
       // Reap completed child handles so long sessions do not retain every poll.
       for (let i = tasks.length - 1; i >= 0; i--) if (!tasks[i].isRunning) tasks.splice(i, 1);
       const animating = boardAnimating || reveal.value !== (expanded ? 1 : 0);
+      // With nothing on screen, only shortcuts need noticing.
+      const rate = animating && !reduced ? 60 : companionShown || board.isVisible() ? 30 : 10;
       // NSEventMaskAny is UINT64_MAX, which JXA rounds past the integer limit.
       // Bits 0 through 40 cover AppKit's defined event types and remain exact in JavaScript.
       const event = app.nextEventMatchingMaskUntilDateInModeDequeue(2 ** 41 - 1,
-        $.NSDate.dateWithTimeIntervalSinceNow(1 / (animating && !reduced ? 60 : 30)), $.NSDefaultRunLoopMode, true);
+        $.NSDate.dateWithTimeIntervalSinceNow(1 / rate), $.NSDefaultRunLoopMode, true);
       if (event && !event.isNil() && !handleShortcut(event) && !board.handleEvent(event)) app.sendEvent(event);
       app.updateWindows;
     }
@@ -566,6 +591,7 @@ export function run(argv: string[]): void {
     stop(awakeTask);
     tasks.forEach(stop);
     panel.orderOut(null);
+    $.NSProcessInfo.processInfo.endActivity(activity);
   }
 }
 

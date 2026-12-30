@@ -9,9 +9,13 @@ use crate::keys::{Action, Keymap, event_match};
 
 pub struct Companion {
     child: Option<Child>,
+    /// False when it only hosts the agents window, because the companion is off in settings.
+    pub shown: bool,
     directory: PathBuf,
     /// Shortcut presses so far. The companion acts on the change.
     agents_presses: u64,
+    /// The system-wide shortcut, which opens on the display with the pointer.
+    anywhere_presses: u64,
     awake_presses: u64,
     commands: String,
     tasks: String,
@@ -27,7 +31,7 @@ pub struct Companion {
 }
 
 impl Companion {
-    pub fn start() -> Self {
+    pub fn start(shown: bool) -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -36,8 +40,10 @@ impl Companion {
             std::env::temp_dir().join(format!("termi-companion-{}-{nonce}", std::process::id()));
         let mut companion = Self {
             child: None,
+            shown,
             directory,
             agents_presses: 0,
+            anywhere_presses: 0,
             awake_presses: 0,
             commands: String::new(),
             tasks: String::new(),
@@ -62,6 +68,7 @@ impl Companion {
                 .arg(script)
                 .arg(&companion.directory)
                 .arg(std::process::id().to_string())
+                .args((!shown).then_some("--agents-only"))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .spawn()
@@ -73,17 +80,19 @@ impl Companion {
         companion
     }
 
-    /// False once the companion was closed from its own panel, or never started.
+    /// False once its process ended, or never started.
     pub fn running(&mut self) -> bool {
         self.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)))
     }
 
     pub fn toggle_agents(&mut self) { self.agents_presses += 1; }
 
+    pub fn toggle_agents_anywhere(&mut self) { self.anywhere_presses += 1; }
+
     pub fn toggle_awake(&mut self) { self.awake_presses += 1; }
 
     pub fn publish_commands(&mut self, keys: &Keymap) {
-        let wire = commands_wire(self.agents_presses, self.awake_presses, keys);
+        let wire = commands_wire([self.agents_presses, self.anywhere_presses, self.awake_presses], keys);
         if wire != self.commands && self.write_atomic("commands", &wire).is_ok() { self.commands = wire; }
     }
 
@@ -185,14 +194,14 @@ impl Companion {
 }
 
 /// Bindings go along because the focused agents window must recognise its own shortcut.
-fn commands_wire(agents: u64, awake: u64, keys: &Keymap) -> String {
+fn commands_wire([agents, anywhere, awake]: [u64; 3], keys: &Keymap) -> String {
     let bindings = |action| -> Vec<_> {
         keys.bindings(action).iter().map(|binding| {
             let (chars, mods) = event_match(binding);
             serde_json::json!({"chars":chars, "mods":mods})
         }).collect()
     };
-    serde_json::json!({"agents":agents, "awake":awake,
+    serde_json::json!({"agents":agents, "anywhere":anywhere, "awake":awake,
         "keys":{"agents":bindings(Action::ToggleAgents), "awake":bindings(Action::ToggleAwake)}}).to_string()
 }
 
@@ -271,8 +280,8 @@ mod tests {
     fn commands_carry_counts_and_the_current_bindings() {
         let mut keys = Keymap::default();
         keys.load("shortcut.toggle_agents", "cmd+shift+a");
-        let wire: serde_json::Value = serde_json::from_str(&commands_wire(3, 1, &keys)).unwrap();
-        assert_eq!(wire, serde_json::json!({"agents":3, "awake":1, "keys":{
+        let wire: serde_json::Value = serde_json::from_str(&commands_wire([3, 2, 1], &keys)).unwrap();
+        assert_eq!(wire, serde_json::json!({"agents":3, "anywhere":2, "awake":1, "keys":{
             "agents":[{"chars":["a","A"], "mods":(1 << 20) | (1 << 17)}],
             "awake":[{"chars":["k","K"], "mods":(1 << 20) | (1 << 17)}]}}));
     }

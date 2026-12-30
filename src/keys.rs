@@ -15,6 +15,8 @@ pub enum Action {
     ToggleTree,
     ToggleBoard,
     ToggleAgents,
+    /// System-wide, see `hotkey`.
+    AgentsAnywhere,
     ToggleAwake,
     Settings,
     NewNote,
@@ -25,7 +27,7 @@ pub enum Action {
     SendNotes,
 }
 
-pub const ACTIONS: [Action; 16] = [
+pub const ACTIONS: [Action; 17] = [
     Action::NewTab,
     Action::CloseTab,
     Action::RenameTab,
@@ -34,6 +36,7 @@ pub const ACTIONS: [Action; 16] = [
     Action::ToggleTree,
     Action::ToggleBoard,
     Action::ToggleAgents,
+    Action::AgentsAnywhere,
     Action::ToggleAwake,
     Action::Settings,
     Action::NewNote,
@@ -55,6 +58,7 @@ impl Action {
             Action::ToggleTree => "toggle_tree",
             Action::ToggleBoard => "toggle_board",
             Action::ToggleAgents => "toggle_agents",
+            Action::AgentsAnywhere => "agents_anywhere",
             Action::ToggleAwake => "toggle_awake",
             Action::Settings => "settings",
             Action::NewNote => "new_note",
@@ -76,6 +80,7 @@ impl Action {
             Action::ToggleTree => "toggle file tree",
             Action::ToggleBoard => "toggle terminal board",
             Action::ToggleAgents => "toggle agent sessions",
+            Action::AgentsAnywhere => "agent sessions, any app",
             Action::ToggleAwake => "toggle keep awake",
             Action::Settings => "settings",
             Action::NewNote => "new board note",
@@ -100,6 +105,7 @@ impl Action {
             Action::ToggleTree => vec![cmd(Key::B)],
             Action::ToggleBoard => vec![cmd(Key::G)],
             Action::ToggleAgents => vec![cmd(Key::J)],
+            Action::AgentsAnywhere => vec![Binding::new(Key::J, Mods { ctrl: true, alt: true, ..Mods::CMD })],
             Action::ToggleAwake => vec![cmd_shift(Key::K)],
             Action::Settings => vec![cmd(Key::Comma)],
             Action::NewNote => vec![cmd(Key::N)],

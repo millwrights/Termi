@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-30
 Deciders: fork owner for scope; Claude for implementation
+Partly superseded-by: [ADR 0007](0007-open-agents-window-without-companion.md), only ⌘J depending on the companion; [ADR 0008](0008-system-wide-agents-shortcut.md), only rejecting global hotkeys
 Partly supersedes: [ADR 0003](0003-glass-session-panel.md), only "Keep [...] the existing music [...] controls"
 
 ## Context

@@ -65,13 +65,13 @@
   }
 
   // companion/commands.ts
-  var noCommands = { agents: 0, awake: 0, keys: { agents: [], awake: [] } };
+  var noCommands = { agents: 0, anywhere: 0, awake: 0, keys: { agents: [], awake: [] } };
   var modifierMask = 1 << 17 | 1 << 18 | 1 << 19 | 1 << 20;
   function parseCommands(text) {
     const data = JSON.parse(text);
     const count = (value) => Number.isSafeInteger(value) && value >= 0;
     const bindings = (value) => Array.isArray(value) && value.every((binding) => binding && Array.isArray(binding.chars) && binding.chars.every((char) => typeof char === "string" && char.length > 0) && count(binding.mods));
-    if (!data || !count(data.agents) || !count(data.awake) || !bindings(data.keys?.agents) || !bindings(data.keys?.awake)) {
+    if (!data || !count(data.agents) || !count(data.anywhere) || !count(data.awake) || !bindings(data.keys?.agents) || !bindings(data.keys?.awake)) {
       throw new Error("Invalid commands");
     }
     return data;
@@ -392,6 +392,7 @@
     let reveal = { value: 0, velocity: 0 };
     let lastFrame = 0;
     let anchor;
+    let home;
     let origin = { x: 0, y: 0 };
     let layoutKey = "";
     let writeError = "";
@@ -687,7 +688,7 @@
       }
     };
     const arrange = () => {
-      let display = $.NSScreen.mainScreen;
+      let display = home ?? $.NSScreen.mainScreen;
       const displays = $.NSScreen.screens;
       if (anchor)
         for (let i = 0;i < Number(displays.count); i++) {
@@ -799,10 +800,25 @@ Open the session to continue your work.`;
       if (index >= 0)
         panel.makeFirstResponder(rows[index % rowsPerPage]);
     }
+    const selectDefault = () => select(snapshot.sessions.find((session) => session.state === "waiting") || snapshot.sessions[0]);
+    const pointerDisplay = () => {
+      const pointer = $.NSEvent.mouseLocation, displays = $.NSScreen.screens;
+      for (let i = 0;i < Number(displays.count); i++) {
+        const candidate = displays.objectAtIndex(i);
+        if ($.NSMouseInRect(pointer, candidate.frame, false))
+          return candidate;
+      }
+      return $.NSScreen.mainScreen;
+    };
     const api = {
       update(value) {
         snapshot = value;
-        refresh();
+        if (open && !selected && value.sessions.length) {
+          selectDefault();
+          refresh();
+          focusSelected();
+        } else
+          refresh();
       },
       result(value) {
         if (value.token === submitted) {
@@ -810,10 +826,11 @@ Open the session to continue your work.`;
           refresh();
         }
       },
-      show(value) {
+      show(value, atPointer = false) {
         anchor = value;
+        home = value ? undefined : atPointer ? pointerDisplay() : $.NSScreen.mainScreen;
         if (!selected || !snapshot.sessions.some((session) => session.id === selected?.id))
-          select(snapshot.sessions.find((session) => session.state === "waiting") || snapshot.sessions[0]);
+          selectDefault();
         open = true;
         refresh();
         lastFrame = Date.now();
@@ -822,20 +839,23 @@ Open the session to continue your work.`;
         panel.makeKeyAndOrderFront(null);
         focusSelected();
       },
-      toggle(value) {
+      toggle(atPointer = false) {
         if (open)
           dismiss();
         else
-          api.show(value);
+          api.show(undefined, atPointer);
       },
       anchor(value) {
-        if (panel.isVisible && (anchor?.centre !== value.centre || anchor?.top !== value.top)) {
+        if (panel.isVisible && anchor && (anchor.centre !== value.centre || anchor.top !== value.top)) {
           anchor = value;
           arrange();
         }
       },
       isVisible() {
         return Boolean(panel.isVisible);
+      },
+      isAttached() {
+        return Boolean(panel.isVisible && anchor);
       },
       tick(now, reduced) {
         if (!panel.isVisible)
@@ -948,6 +968,7 @@ Open the session to continue your work.`;
     };
     const app = $.NSApplication.sharedApplication;
     app.setActivationPolicy(argv.includes("--review") ? $.NSApplicationActivationPolicyRegular : $.NSApplicationActivationPolicyAccessory);
+    const activity = $.NSProcessInfo.processInfo.beginActivityWithOptionsReason($.NSActivityUserInitiatedAllowingIdleSystemSleep, "Agent session shortcuts");
     let awake;
     let awakeTask;
     let lastTaskPoll = 0;
@@ -965,6 +986,8 @@ Open the session to continue your work.`;
     let avatarError = "";
     let expanded = false;
     let pinned = startsExpanded(argv);
+    const companionAllowed = !argv.includes("--agents-only");
+    let companionShown = companionAllowed;
     let hoverUntil = 0;
     let height = pinned ? 94 : 44;
     let reveal = { value: pinned ? 1 : 0, velocity: 0 };
@@ -1019,9 +1042,27 @@ Open the session to continue your work.`;
       awakeTask = launch("/usr/bin/caffeinate", caffeinateArguments(Number($.NSProcessInfo.processInfo.processIdentifier), minutes));
       awake = { until: minutes === undefined ? null : Date.now() + minutes * 60000 };
     };
+    const showCompanion = (on) => {
+      companionShown = on;
+      if (on)
+        panel.orderFrontRegardless;
+      else
+        panel.orderOut(null);
+    };
     const toggleAwake = () => {
+      if (!companionAllowed)
+        return;
       setAwake(!awake);
+      showCompanion(true);
       hoverUntil = Date.now() + 2500;
+    };
+    const closeCompanion = () => {
+      setAwake(false);
+      pinned = false;
+      hoverUntil = 0;
+      if (board.isAttached())
+        board.close();
+      showCompanion(false);
     };
     ObjC.registerSubclass({
       name: "TermiCompanionActions",
@@ -1035,7 +1076,7 @@ Open the session to continue your work.`;
             } else if (action === 30)
               pinned = !pinned;
             else if (action === 31)
-              stopped = true;
+              closeCompanion();
             else if (action === 32)
               board.show(boardAnchor());
             else if (action === 33 && avatarTarget !== undefined)
@@ -1202,7 +1243,7 @@ Open the session to continue your work.`;
     const awakeLabel = label();
     awakeLabel.textColor = $.NSColor.colorWithCalibratedWhiteAlpha(1, 0.65);
     const pin = button("", 30, "Keep panel expanded", "pin");
-    const quit = button("", 31, "Hide companion until Termi restarts", "xmark");
+    const quit = button("", 31, "Hide companion", "xmark");
     const sessionsButton = button("agents", 32, "Inspect agent sessions and permissions");
     sessionsButton.font = $.NSFont.monospacedSystemFontOfSizeWeight(11, $.NSFontWeightRegular);
     const pinImage = symbolImage("pin", "Keep panel expanded", 12);
@@ -1239,17 +1280,17 @@ Open the session to continue your work.`;
         return false;
       const char = ObjC.unwrap(event.charactersIgnoringModifiers) ?? "", modifiers = Number(event.modifierFlags);
       const agents = pressed(commands.keys.agents, char, modifiers);
-      if (!agents && !pressed(commands.keys.awake, char, modifiers))
+      if (!agents && !(companionAllowed && pressed(commands.keys.awake, char, modifiers)))
         return false;
       if (!event.isARepeat) {
         if (agents)
-          board.toggle(boardAnchor());
+          board.toggle();
         else
           toggleAwake();
       }
       return true;
     };
-    panel.orderFrontRegardless;
+    showCompanion(companionShown);
     try {
       while (!stopped && Date.now() < reviewDeadline && $.kill(parentPid, 0) === 0) {
         const now = Date.now();
@@ -1262,7 +1303,9 @@ Open the session to continue your work.`;
             const before = commands;
             commands = next;
             if (toggled(before.agents, next.agents))
-              board.toggle(boardAnchor());
+              board.toggle();
+            if (toggled(before.anywhere, next.anywhere))
+              board.toggle(true);
             if (toggled(before.awake, next.awake))
               toggleAwake();
           }
@@ -1275,7 +1318,7 @@ Open the session to continue your work.`;
             const next = parseSessions(data && !data.isNil() ? ObjC.unwrap(data) : "{}");
             if (!freshSessions(next, now))
               throw new Error("Stale sessions");
-            if (next.speech) {
+            if (next.speech && companionShown) {
               const updates = spokenUpdates(sessionSnapshot, next);
               if (updates.length)
                 pendingSpeech = updates.slice(0, 3).join(" ").slice(0, 320);
@@ -1429,10 +1472,10 @@ Open the session to continue your work.`;
         });
         const current = islandGeometry(anchor, reveal.value, geometryOptions);
         const pointer = $.NSEvent.mouseLocation;
-        if (Number(pointer.x) >= current.x && Number(pointer.x) <= current.x + current.width && Number(pointer.y) >= current.y && Number(pointer.y) <= anchor.top) {
+        if (companionShown && Number(pointer.x) >= current.x && Number(pointer.x) <= current.x + current.width && Number(pointer.y) >= current.y && Number(pointer.y) <= anchor.top) {
           hoverUntil = now + 350;
         }
-        expanded = pinned || board.isVisible() || now < hoverUntil;
+        expanded = companionShown && (pinned || board.isAttached() || now < hoverUntil);
         if (motionStarted)
           expanded = now - motionStarted >= 200 && now - motionStarted < 1600;
         const dt = (now - lastFrame) / 1000;
@@ -1557,14 +1600,15 @@ Open the session to continue your work.`;
           const bitmap = material.bitmapImageRepForCachingDisplayInRect(material.bounds);
           material.cacheDisplayInRectToBitmapImageRep(material.bounds, bitmap);
           bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).writeToFileAtomically(`${directory}/panel.png`, true);
-          write(`${directory}/state.json`, JSON.stringify({ awake, awakeRunning: Boolean(awakeTask?.isRunning), boardVisible: board.isVisible(), expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0 }));
+          write(`${directory}/state.json`, JSON.stringify({ awake, awakeRunning: Boolean(awakeTask?.isRunning), boardVisible: board.isVisible(), selected: board.smokeState().selected, companionVisible: Boolean(panel.isVisible), expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0 }));
           lastSnapshot = now;
         }
         for (let i = tasks.length - 1;i >= 0; i--)
           if (!tasks[i].isRunning)
             tasks.splice(i, 1);
         const animating = boardAnimating || reveal.value !== (expanded ? 1 : 0);
-        const event = app.nextEventMatchingMaskUntilDateInModeDequeue(2 ** 41 - 1, $.NSDate.dateWithTimeIntervalSinceNow(1 / (animating && !reduced ? 60 : 30)), $.NSDefaultRunLoopMode, true);
+        const rate = animating && !reduced ? 60 : companionShown || board.isVisible() ? 30 : 10;
+        const event = app.nextEventMatchingMaskUntilDateInModeDequeue(2 ** 41 - 1, $.NSDate.dateWithTimeIntervalSinceNow(1 / rate), $.NSDefaultRunLoopMode, true);
         if (event && !event.isNil() && !handleShortcut(event) && !board.handleEvent(event))
           app.sendEvent(event);
         app.updateWindows;
@@ -1574,6 +1618,7 @@ Open the session to continue your work.`;
       stop(awakeTask);
       tasks.forEach(stop);
       panel.orderOut(null);
+      $.NSProcessInfo.processInfo.endActivity(activity);
     }
   }
   globalThis.runCompanion = run;

@@ -28,6 +28,7 @@ Agent notifications use Termi's name and icon. macOS asks for permission when Te
 | ⌘\ / ⌘⇧\ | split side by side / stacked (same as ⌘D / ⌘⇧D) |
 | ⌘1…⌘9 | jump to tab (the top bar shows them) |
 | ⌘J | show / hide agent sessions |
+| ⌃⌥⌘J | show / hide agent sessions from any app, on the monitor with the pointer |
 | ⇧⌘K | keep awake on / off |
 | ⌘B | file tree. Click a file to open it (in nvim when installed, see below), drag it onto the terminal to insert `@path` |
 | ⌘C / ⌘V | copy selection / paste |
@@ -53,7 +54,7 @@ While an agent works, its animated tab avatar and task duration appear to the ri
 
 `caffeinate` keeps the Mac and display awake. Choose the coffee cup, `25m`, `1h` or `2h`; the power button restores normal sleep. Timed sessions show the remaining time. Assertions end when the companion or Termi exits, and never resume automatically. This does not prevent lid-close sleep.
 
-The close button hides the companion. ⌘J or ⇧⌘K brings it back. `agents and keep awake companion` in ⌘, turns it off persistently; the shortcuts then open that settings row.
+The close button hides the companion and restores normal sleep. ⇧⌘K brings it back. `agents and keep awake companion` in ⌘, turns it off persistently; ⇧⌘K then opens that settings row. ⌘J shows agent sessions either way.
 
 ### Agent sessions and permissions
 
@@ -61,9 +62,9 @@ The close button hides the companion. ⌘J or ⇧⌘K brings it back. `agents an
 
 [Watch the native preview video](../assets/agent-sessions.mp4). Recorded with example sessions; no commands were executed. The GIF and video are silent.
 
-Press ⌘J to open the agents window, and ⌘J again to hide it. Both presses work while the window has focus. Or expand the companion and choose `agents`. The shortcuts work while Termi or the agents window is focused, not from other apps. Use the window to inspect sessions across Termi panes. When agents need input, the compact companion shows a clickable `!` count. A Liquid Glass panel shows session cards, progress and focused permission requests. `Open in Termi` returns to the selected pane. The panel fits up to three cards per page, with fewer cards on short displays and previous/next controls when needed. ↑↓ selects sessions, Tab moves between controls, and Esc or ⌘W closes the panel. Arrow keys scroll normally when the requested command has focus.
+Press ⌘J to open the agents window in the centre of the screen, and ⌘J again to hide it. It opens on its own, whether the companion is compact, closed or turned off. Both presses work while the window has focus. Or expand the companion and choose `agents`. ⌃⌥⌘J does the same from any app: the window opens on the monitor with the pointer, over full-screen apps too. It needs no macOS permission and can be changed in the shortcuts settings. Its letter follows the US key position on other keyboard layouts. ⌘J and ⇧⌘K work only while Termi or the agents window is focused. Use the window to inspect sessions across Termi panes. When agents need input, the compact companion shows a clickable `!` count. A Liquid Glass panel shows session cards, progress and focused permission requests. `Open in Termi` returns to the selected pane. The panel fits up to three cards per page, with fewer cards on short displays and previous/next controls when needed. ↑↓ selects sessions, Tab moves between controls, and Esc or ⌘W closes the panel. Arrow keys scroll normally when the requested command has focus.
 
-The panel opens beneath the companion and keeps it expanded until dismissal. It uses native Liquid Glass, SF typography, status badges and a visual-effect fallback on older macOS versions. Its entrance can reverse immediately; Reduce Motion removes travel. Reduce Transparency supplies an opaque surface and Increase Contrast strengthens its outline.
+Opened from the companion, the panel sits beneath it and keeps it expanded until dismissal. It uses native Liquid Glass, SF typography, status badges and a visual-effect fallback on older macOS versions. Its entrance can reverse immediately; Reduce Motion removes travel. Reduce Transparency supplies an opaque surface and Increase Contrast strengthens its outline.
 
 Select a session to review a permission request. Recognised numbered Claude Code and Codex command prompts offer `Allow once` and `Deny`. The card shows the complete extracted command with shell syntax colours in a recessed field, without a terminal transcript or CLI menu. Executables, flags, strings, variables and operators have distinct colours; highlighting never changes the command text. Requests whose command cannot be extracted stay in Termi. With the panel focused, ⌘↵ allows once and ⌘⌫ denies. Responses require the same live screen and foreground process; changed prompts require another selection, and a lost connection disables responses. Screen recognition is conservative and depends on the CLI's wording and layout. There is still a small race between checking a terminal screen and the agent consuming input; this is not a request-ID-based agent API.
 

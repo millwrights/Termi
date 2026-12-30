@@ -5,6 +5,8 @@ mod board;
 #[cfg(target_os = "macos")]
 mod companion;
 #[cfg(target_os = "macos")]
+mod hotkey;
+#[cfg(target_os = "macos")]
 mod crt;
 mod editor;
 mod fonts;
@@ -159,6 +161,8 @@ impl App {
         #[cfg(target_os = "macos")]
         {
             notifications::install();
+            hotkey::install(ctx);
+            stay_awake_when_hidden();
             menu::install(ctx, &app.settings.keys);
         }
         app
@@ -365,21 +369,22 @@ impl App {
         }
     }
 
-    /// Restarts a companion closed from its own panel. One turned off in settings stays off:
-    /// its settings row opens instead, so the press is never silent.
+    /// The agents window opens whether or not the companion is on. Keep awake needs the companion:
+    /// while that is off its settings row opens instead, so the press is never silent.
     #[cfg(target_os = "macos")]
     fn toggle_companion(&mut self, action: Action) {
-        if !self.settings.companion {
+        if action == Action::ToggleAwake && !self.settings.companion {
             self.settings_on_shortcuts = false;
             self.settings_open = Some(settings::companion_row());
             return;
         }
         if !self.companion.as_mut().is_some_and(|companion| companion.running()) {
-            self.companion = Some(companion::Companion::start());
+            self.companion = Some(companion::Companion::start(self.settings.companion));
         }
         if let Some(companion) = &mut self.companion {
             match action {
                 Action::ToggleAwake => companion.toggle_awake(),
+                Action::AgentsAnywhere => companion.toggle_agents_anywhere(),
                 _ => companion.toggle_agents(),
             }
             companion.publish_commands(&self.settings.keys);
@@ -702,6 +707,19 @@ fn tilde(p: &Path) -> String {
     }
 }
 
+/// App Nap would slow a covered Termi until agent states and notifications arrive late.
+/// The Mac can still sleep.
+#[cfg(target_os = "macos")]
+fn stay_awake_when_hidden() {
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+    let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+        &NSString::from_str("Watching agent sessions"),
+    );
+    // for the life of the app
+    std::mem::forget(activity);
+}
+
 /// Grey ↔ white, 1.2s period: "this tab is working".
 fn pulse() -> Color32 {
     let p = (epoch_ms() as f32 / 1200.0 * std::f32::consts::TAU).sin() * 0.5 + 0.5;
@@ -733,14 +751,44 @@ impl eframe::App for App {
         raw.events.extend(menu::take(&self.settings.keys));
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    /// Everything that must go on while the window is covered, minimised or on another Space:
+    /// `ui` does not run then.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        for t in &mut self.tabs {
+            t.pump(ctx);
+        }
+        let poll_every = if self.tabs.iter().any(|t| t.agent.is_some()) {
+            Duration::from_millis(300)
+        } else {
+            Duration::from_secs(1)
+        };
+        if self.last_poll.elapsed() > poll_every {
+            let before: Vec<(State, bool)> = self.tabs.iter().map(|t| (t.state, t.done)).collect();
+            self.tabs.iter_mut().for_each(Tab::poll);
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+            for (i, (tab, (state, done))) in self.tabs.iter().zip(before).enumerate() {
+                if !self.settings.notifications || (focused && i == self.active) {
+                    continue;
+                }
+                if tab.state == State::NeedsInput && state != State::NeedsInput {
+                    settings::notify(&tab.label(), "needs your input");
+                } else if tab.done && !done {
+                    settings::notify(&tab.label(), "done");
+                }
+            }
+            self.last_poll = Instant::now();
+        }
         #[cfg(target_os = "macos")]
         {
-            if !self.settings.companion {
+            hotkey::sync(self.settings.keys.primary(Action::AgentsAnywhere));
+            for _ in 0..hotkey::take() {
+                self.toggle_companion(Action::AgentsAnywhere);
+            }
+            if self.companion.as_ref().is_some_and(|companion| companion.shown != self.settings.companion) {
                 self.companion = None;
-            } else if self.companion.is_none() && !cfg!(test) {
-                self.companion = Some(companion::Companion::start());
+            }
+            if self.settings.companion && self.companion.is_none() && !cfg!(test) {
+                self.companion = Some(companion::Companion::start(true));
             }
             if let Some(companion) = self.companion.as_mut() {
                 let tasks: Vec<_> = self.tabs.iter().filter(|t| t.agent.is_some()).map(|t| (t.id,t.state)).collect();
@@ -773,6 +821,13 @@ impl eframe::App for App {
                 }
             }
         }
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         #[cfg(target_os = "macos")]
         self.configure_crt(&ctx);
         let glass = self.settings.glass != "off";
@@ -828,9 +883,6 @@ impl eframe::App for App {
         } else {
             background()
         };
-        for t in &mut self.tabs {
-            t.pump(&ctx);
-        }
         let active_id = self.tabs.get(self.active).map(|tab| tab.id);
         self.tabs.retain(|t| !t.exited);
         if let Some(index) = self.tabs.iter().position(|tab| Some(tab.id) == active_id) {
@@ -852,28 +904,6 @@ impl eframe::App for App {
             .into_iter()
             .filter_map(|l| l.retain(&|id| alive.contains(&id)))
             .collect();
-        let poll_every = if self.tabs.iter().any(|t| t.agent.is_some()) {
-            Duration::from_millis(300)
-        } else {
-            Duration::from_secs(1)
-        };
-        if self.last_poll.elapsed() > poll_every {
-            let before: Vec<(State, bool)> = self.tabs.iter().map(|t| (t.state, t.done)).collect();
-            self.tabs.iter_mut().for_each(Tab::poll);
-            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-            for (i, (tab, (state, done))) in self.tabs.iter().zip(before).enumerate() {
-                if !self.settings.notifications || (focused && i == self.active) {
-                    continue;
-                }
-                if tab.state == State::NeedsInput && state != State::NeedsInput {
-                    settings::notify(&tab.label(), "needs your input");
-                } else if tab.done && !done {
-                    settings::notify(&tab.label(), "done");
-                }
-            }
-            self.last_poll = Instant::now();
-        }
-
         let cell = self.cell(&ctx);
         let font = self.fonts().regular;
         let tab_font = FontId::new(tab_title_size(font.size), FontFamily::Name("tab".into()));

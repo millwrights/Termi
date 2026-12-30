@@ -16,7 +16,9 @@ export function createSessionBoard(writeAction: (action: object) => void) {
   let open = false;
   let reveal = { value: 0, velocity: 0 };
   let lastFrame = 0;
+  // Beneath the companion when opened from it. Otherwise centred on `home`, the display in use.
   let anchor: { centre: number; top: number } | undefined;
+  let home: any;
   let origin = { x: 0, y: 0 };
   let layoutKey = '';
   let writeError = '';
@@ -254,7 +256,7 @@ export function createSessionBoard(writeAction: (action: object) => void) {
   const texts = new WeakMap<object, string>();
   const text = (field: any, value: string) => { if (texts.get(field) !== value) { field.stringValue = value; texts.set(field, value); } };
   const arrange = () => {
-    let display = $.NSScreen.mainScreen;
+    let display = home ?? $.NSScreen.mainScreen;
     const displays = $.NSScreen.screens;
     if (anchor) for (let i = 0; i < Number(displays.count); i++) {
       const candidate = displays.objectAtIndex(i), bounds = candidate.frame;
@@ -345,22 +347,37 @@ export function createSessionBoard(writeAction: (action: object) => void) {
     const index = snapshot.sessions.findIndex(session => session.id === selected?.id);
     if (index >= 0) panel.makeFirstResponder(rows[index % rowsPerPage]);
   }
+  const selectDefault = () => select(snapshot.sessions.find(session => session.state === 'waiting') || snapshot.sessions[0]);
+  const pointerDisplay = () => {
+    const pointer = $.NSEvent.mouseLocation, displays = $.NSScreen.screens;
+    for (let i = 0; i < Number(displays.count); i++) {
+      const candidate = displays.objectAtIndex(i);
+      if ($.NSMouseInRect(pointer, candidate.frame, false)) return candidate;
+    }
+    return $.NSScreen.mainScreen;
+  };
   const api = {
-    update(value: Sessions) { snapshot = value; refresh(); },
+    // The window can open before the first sessions arrive.
+    update(value: Sessions) {
+      snapshot = value;
+      if (open && !selected && value.sessions.length) { selectDefault(); refresh(); focusSelected(); } else refresh();
+    },
     result(value: { token: string; sent: boolean }) { if (value.token === submitted) { outcome = value.sent ? 'Response sent' : 'Response rejected'; refresh(); } },
-    show(value?: { centre: number; top: number }) {
+    show(value?: { centre: number; top: number }, atPointer = false) {
       anchor = value;
-      if (!selected || !snapshot.sessions.some(session => session.id === selected?.id)) select(snapshot.sessions.find(session => session.state === 'waiting') || snapshot.sessions[0]);
+      home = value ? undefined : atPointer ? pointerDisplay() : $.NSScreen.mainScreen;
+      if (!selected || !snapshot.sessions.some(session => session.id === selected?.id)) selectDefault();
       open = true; refresh(); lastFrame = Date.now();
       panel.alphaValue = reveal.value;
       panel.setFrameOrigin($.NSMakePoint(origin.x, origin.y + 8 * (1 - reveal.value)));
       panel.makeKeyAndOrderFront(null); focusSelected();
     },
-    toggle(value?: { centre: number; top: number }) { if (open) dismiss(); else api.show(value); },
+    toggle(atPointer = false) { if (open) dismiss(); else api.show(undefined, atPointer); },
     anchor(value: { centre: number; top: number }) {
-      if (panel.isVisible && (anchor?.centre !== value.centre || anchor?.top !== value.top)) { anchor = value; arrange(); }
+      if (panel.isVisible && anchor && (anchor.centre !== value.centre || anchor.top !== value.top)) { anchor = value; arrange(); }
     },
     isVisible() { return Boolean(panel.isVisible); },
+    isAttached() { return Boolean(panel.isVisible && anchor); },
     tick(now: number, reduced: boolean) {
       if (!panel.isVisible) return false;
       reveal = advanceReveal(reveal, open, (now - (lastFrame || now)) / 1000, reduced, 24); lastFrame = now;
