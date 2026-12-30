@@ -35,6 +35,14 @@ Agent notifications use Termi's name and icon. macOS asks for permission when Te
 
 Glass mode supports wave or still light. In settings, glass opacity ranges from 0.0 clear to 1.0 solid; ←→ adjusts by 0.01. The default is 0.86.
 
+### Scrolling
+
+A pane with output above the screen shows a scroll bar at its right edge. Drag it, click the track to jump, or use the wheel. Typing returns to the live screen.
+
+Every session keeps all of its output. It lives in memory, about 3.3 MB per 1,000 lines at 120 columns. Closing the tab frees it, as does `printf '\e[3J'`. Scrollback is not restored after a restart.
+
+Full-screen programs keep their own history, so they have no scroll bar. The wheel goes to the program when it asks for the mouse, as Claude Code's fullscreen view does. Otherwise it sends arrow keys, as in `less`.
+
 ### Companion and keep awake
 
 A black companion wraps the Mac's camera notch, across apps and Spaces. Hover opens it. Controls sit below the camera housing. The pin keeps it open. Displays without a notch use a top-centred panel. Older systems use a blurred material. Reduce Motion makes expansion immediate.

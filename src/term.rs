@@ -63,6 +63,10 @@ pub struct Tab {
     size: WindowSize,
 }
 
+/// No practical limit: the library indexes lines with an i32. Memory grows with output;
+/// clearing the scrollback (`ESC [3J`) or closing the tab frees it.
+const HISTORY: usize = i32::MAX as usize;
+
 pub struct Cell {
     pub w: f32,
     pub h: f32,
@@ -106,7 +110,7 @@ impl Tab {
         };
         let dims = TermSize::new(size.num_cols as usize, size.num_lines as usize);
         let term = Arc::new(FairMutex::new(Term::new(
-            Config::default(),
+            Config { scrolling_history: HISTORY, ..Config::default() },
             &dims,
             listener.clone(),
         )));
@@ -294,14 +298,30 @@ impl Tab {
         }
     }
 
-    pub fn scroll(&self, lines: i32) {
-        let alt = self.term.lock().mode().contains(TermMode::ALT_SCREEN);
-        if alt {
-            let key = if lines > 0 { "\x1bOA" } else { "\x1bOB" };
-            self.write(key.repeat(lines.unsigned_abs() as usize));
-        } else {
-            self.term.lock().scroll_display(Scroll::Delta(lines));
+    /// Wheel movement over the pane, positive = up. `p` is the pointer.
+    pub fn scroll(&self, lines: i32, p: Pos2, origin: Pos2, cell: &Cell) {
+        let mut term = self.term.lock();
+        let (point, _) = to_point(&term, p, origin, cell);
+        let row = point.line.0 + term.grid().display_offset() as i32;
+        match wheel(*term.mode(), lines, point.column.0, row.max(0) as usize) {
+            Some(bytes) => {
+                drop(term);
+                self.write(bytes);
+            }
+            None => term.scroll_display(Scroll::Delta(lines)),
         }
+    }
+
+    /// Lines above the live screen, and how many of them are scrolled back.
+    pub fn scrollback(&self) -> (usize, usize) {
+        let term = self.term.lock();
+        (term.grid().history_size(), term.grid().display_offset())
+    }
+
+    pub fn scroll_to(&self, offset: usize) {
+        let mut term = self.term.lock();
+        let delta = offset as i64 - term.grid().display_offset() as i64;
+        term.scroll_display(Scroll::Delta(delta as i32));
     }
 }
 
@@ -345,6 +365,50 @@ fn session_name(title: &str, agent: &str) -> Option<String> {
         Some((i, _)) => format!("{}…", &name[..i]),
         None => name.to_owned(),
     })
+}
+
+/// What the wheel sends to the program. None = scroll our own history.
+/// A program that asked for the mouse gets wheel reports. A full-screen one that did not gets arrow keys.
+fn wheel(mode: TermMode, lines: i32, col: usize, row: usize) -> Option<Vec<u8>> {
+    let up = lines > 0;
+    let report = if mode.intersects(TermMode::MOUSE_MODE) {
+        let button = if up { 64 } else { 65 };
+        if mode.contains(TermMode::SGR_MOUSE) {
+            format!("\x1b[<{button};{};{}M", col + 1, row + 1).into_bytes()
+        } else {
+            // Legacy encoding: one byte each, offset 32, so it cannot address past 223.
+            let byte = |n: usize| (n.min(222) + 33) as u8;
+            vec![0x1b, b'[', b'M', 32 + button, byte(col), byte(row)]
+        }
+    } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+        if up { b"\x1bOA".to_vec() } else { b"\x1bOB".to_vec() }
+    } else {
+        return None;
+    };
+    Some(report.repeat(lines.unsigned_abs() as usize))
+}
+
+/// Scroll bar thumb in `track`: its height is the visible share, its place the scrollback offset.
+/// None without history.
+pub fn thumb(track: Rect, history: usize, offset: usize, rows: usize, min: f32) -> Option<Rect> {
+    if history == 0 {
+        return None;
+    }
+    let share = rows as f32 / (history + rows) as f32;
+    let h = (track.height() * share).max(min).min(track.height());
+    let back = offset.min(history) as f32 / history as f32;
+    let top = track.top() + (track.height() - h) * (1.0 - back);
+    Some(Rect::from_min_size(Pos2::new(track.left(), top), vec2(track.width(), h)))
+}
+
+/// Scrollback offset that puts a thumb of height `h` at `top`. Inverse of `thumb`.
+pub fn thumb_offset(track: Rect, history: usize, h: f32, top: f32) -> usize {
+    let room = track.height() - h;
+    if room <= 0.0 {
+        return 0;
+    }
+    let back = 1.0 - ((top - track.top()) / room).clamp(0.0, 1.0);
+    (back as f64 * history as f64).round() as usize
 }
 
 fn to_point<T>(t: &Term<T>, p: Pos2, origin: Pos2, cell: &Cell) -> (Point, Side) {
@@ -754,6 +818,71 @@ mod tests {
         assert_eq!(b(Key::Z, Modifiers::CTRL).unwrap(), b"\x1a");
         // ctrl + a non-letter falls through to the plain mapping
         assert_eq!(b(Key::Escape, Modifiers::CTRL).unwrap(), b"\x1b");
+    }
+
+    #[test]
+    fn wheel_goes_to_whoever_asked_for_it() {
+        let shell = TermMode::default();
+        assert_eq!(wheel(shell, 3, 0, 0), None);
+        // less, vim: full screen, no mouse
+        let pager = shell | TermMode::ALT_SCREEN;
+        assert_eq!(wheel(pager, 2, 4, 5).unwrap(), b"\x1bOA\x1bOA");
+        assert_eq!(wheel(pager, -1, 4, 5).unwrap(), b"\x1bOB");
+        assert_eq!(wheel(pager - TermMode::ALTERNATE_SCROLL, 1, 4, 5), None);
+        // Claude fullscreen: never arrows, which it reads as prompt history
+        let claude = pager | TermMode::MOUSE_MOTION | TermMode::SGR_MOUSE;
+        assert_eq!(wheel(claude, 2, 4, 5).unwrap(), b"\x1b[<64;5;6M\x1b[<64;5;6M");
+        assert_eq!(wheel(claude, -1, 4, 5).unwrap(), b"\x1b[<65;5;6M");
+        let legacy = shell | TermMode::MOUSE_REPORT_CLICK;
+        assert_eq!(wheel(legacy, 1, 0, 500).unwrap(), [0x1b, b'[', b'M', 96, 33, 255]);
+    }
+
+    #[test]
+    fn claude_startup_modes_turn_the_wheel_into_mouse_reports() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::Processor;
+        let mut term = Term::new(Config::default(), &TermSize::new(80, 24), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+        assert_eq!(wheel(*term.mode(), 1, 0, 0).unwrap(), b"\x1b[<64;1;1M");
+        parser.advance(&mut term, b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1049l");
+        assert_eq!(wheel(*term.mode(), 1, 0, 0), None);
+    }
+
+    #[test]
+    fn history_keeps_every_line_and_survives_a_resize() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::Processor;
+        let config = Config { scrolling_history: HISTORY, ..Config::default() };
+        let mut term = Term::new(config, &TermSize::new(20, 10), VoidListener);
+        let mut parser: Processor = Processor::new();
+        for i in 0..15_000 {
+            parser.advance(&mut term, format!("{i}\r\n").as_bytes());
+        }
+        assert_eq!(term.grid().history_size(), 15_000 - 9);
+        term.resize(TermSize::new(30, 12));
+        term.scroll_display(Scroll::Top);
+        assert_eq!(term.grid().display_iter().next().unwrap().c, '0');
+        parser.advance(&mut term, b"\x1b[3J");
+        assert_eq!(term.grid().history_size(), 0);
+    }
+
+    #[test]
+    fn thumb_tracks_the_scrollback_both_ways() {
+        let track = Rect::from_min_size(Pos2::new(90.0, 10.0), vec2(6.0, 200.0));
+        assert_eq!(thumb(track, 0, 0, 24, 20.0), None);
+        let live = thumb(track, 24, 0, 24, 20.0).unwrap();
+        assert_eq!((live.top(), live.bottom()), (110.0, 210.0));
+        assert_eq!(thumb(track, 24, 24, 24, 20.0).unwrap().top(), 10.0);
+        // deep history keeps a thumb you can grab
+        assert_eq!(thumb(track, 1_000_000, 0, 24, 20.0).unwrap().height(), 20.0);
+        for offset in [0, 250, 1000] {
+            let t = thumb(track, 1000, offset, 24, 20.0).unwrap();
+            assert_eq!(thumb_offset(track, 1000, t.height(), t.top()), offset);
+        }
+        assert_eq!(thumb_offset(track, 1000, 20.0, -500.0), 1000);
+        assert_eq!(thumb_offset(track, 1000, 20.0, 900.0), 0);
+        assert_eq!(thumb_offset(track, 1000, 200.0, 50.0), 0);
     }
 
     #[test]

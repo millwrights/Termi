@@ -1519,9 +1519,11 @@ impl App {
         fonts.regular.size *= scale;
         fonts.bold.size *= scale;
         let tab = &mut self.tabs[i];
-        let (cols, rows) = term::grid_size(logical_size - vec2(8.0, pad), cell);
+        // The scroll bar has its own gutter on the right, so it never covers text.
+        let (cols, rows) = term::grid_size(logical_size - vec2(pad + SCROLL_GUTTER, pad), cell);
         tab.resize(cols, rows, cell);
         let cell = &Cell { w: cell.w * scale, h: cell.h * scale };
+        let (bar, bar_hovered) = scroll_bar(ui, tab, rect, rows as usize, scale);
 
         // focus follows the active pane, unless something else (not a pane) holds it
         if is_active
@@ -1577,7 +1579,7 @@ impl App {
                 }
             }
         }
-        if resp.hovered() {
+        if resp.hovered() || bar_hovered {
             for ev in ctx.input(|i| i.events.clone()) {
                 if let egui::Event::MouseWheel { unit, delta, .. } = ev {
                     self.scroll_acc += match unit {
@@ -1589,7 +1591,8 @@ impl App {
             }
             let lines = self.scroll_acc.trunc() as i32;
             if lines != 0 {
-                tab.scroll(lines);
+                let pointer = ctx.input(|i| i.pointer.hover_pos()).unwrap_or(origin);
+                tab.scroll(lines, pointer, origin, cell);
                 self.scroll_acc -= lines as f32;
             }
         }
@@ -1627,6 +1630,9 @@ impl App {
             &fonts,
             resp.has_focus() && !self.tree_focus,
         );
+        for (r, colour) in bar {
+            painter.rect_filled(r, 0.0, colour);
+        }
         if resp.dnd_hover_payload::<PathBuf>().is_some() {
             painter.rect_stroke(
                 rect.shrink(1.0),
@@ -1636,6 +1642,39 @@ impl App {
             );
         }
     }
+}
+
+/// Space kept free at a pane's right edge for the scroll bar.
+const SCROLL_GUTTER: f32 = 10.0;
+
+/// Scroll bar for a pane with history. Drag the thumb, or click the track to jump.
+/// Returns the track and thumb to paint over the pane, and whether the pointer is on them.
+fn scroll_bar(ui: &egui::Ui, tab: &Tab, pane: egui::Rect, rows: usize, scale: f32) -> (Vec<(egui::Rect, Color32)>, bool) {
+    let (history, offset) = tab.scrollback();
+    let gutter = egui::Rect::from_min_max(pos2(pane.right() - SCROLL_GUTTER * scale, pane.top()), pane.max);
+    let track = gutter.shrink2(vec2(2.0, 2.0) * scale);
+    let min = 24.0 * scale;
+    let Some(mut thumb) = term::thumb(track, history, offset, rows, min) else {
+        return (Vec::new(), false);
+    };
+    let id = pane_id(tab.id).with("scroll");
+    let resp = ui.interact(gutter, id, Sense::click_and_drag());
+    if let Some(pointer) = resp.interact_pointer_pos() {
+        // Where the thumb was grabbed. A press on the track grabs its middle.
+        if ui.input(|i| i.pointer.any_pressed()) {
+            let grab = if thumb.y_range().contains(pointer.y) { pointer.y - thumb.top() } else { thumb.height() * 0.5 };
+            ui.data_mut(|d| d.insert_temp(id, grab));
+        }
+        let grab = ui.data(|d| d.get_temp(id)).unwrap_or(thumb.height() * 0.5);
+        let to = term::thumb_offset(track, history, thumb.height(), pointer.y - grab);
+        if to != offset {
+            tab.scroll_to(to);
+            thumb = term::thumb(track, history, to, rows, min).unwrap_or(thumb);
+        }
+    }
+    let active = resp.hovered() || resp.is_pointer_button_down_on();
+    let shade = |t| mix(background(), foreground(), t);
+    (vec![(track, shade(0.12)), (thumb, shade(if active { 0.75 } else { 0.45 }))], resp.hovered())
 }
 
 fn format_note_selection(ctx: &egui::Context, id: egui::Id, text: &mut String, marker: &str) {
@@ -2594,6 +2633,54 @@ mod tests {
         let home = std::env::var("HOME").unwrap();
         assert_eq!(tilde(&Path::new(&home).join("src")), "~/src");
         assert_eq!(tilde(Path::new("/tmp")), "/tmp");
+    }
+
+    #[test]
+    fn scroll_bar_drags_jumps_and_hides_without_history() {
+        use alacritty_terminal::vte::ansi::Processor;
+        let _theme = term::THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        term::set_theme("xterm");
+        let tab = Tab::spawn(u64::MAX - 7, std::env::temp_dir(), "/bin/sh", &egui::Context::default()).unwrap();
+        let pane = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 200.0));
+        let mut h = egui_kittest::Harness::builder().with_size(pane.size()).build_ui_state(
+            move |ui, state: &mut (Tab, usize)| {
+                ui.painter().rect_filled(pane, 0.0, background());
+                let (bar, _) = scroll_bar(ui, &state.0, pane, 24, 1.0);
+                let fonts = Fonts { regular: FontId::monospace(12.0), bold: FontId::monospace(12.0) };
+                term::paint(&state.0, ui.painter(), pos2(4.0, 4.0), &Cell { w: 7.0, h: 14.0 }, &fonts, false);
+                state.1 = bar.len();
+                for (r, colour) in bar {
+                    ui.painter().rect_filled(r, 0.0, colour);
+                }
+            },
+            (tab, 0),
+        );
+        h.run();
+        assert_eq!(h.state().1, 0, "no history, no bar");
+        let mut parser: Processor = Processor::new();
+        for i in 0..500 {
+            parser.advance(&mut *h.state().0.term.lock(), format!("line {i}\r\n").as_bytes());
+        }
+        h.run();
+        assert_eq!(h.state().1, 2);
+        let drag = |h: &mut egui_kittest::Harness<(Tab, usize)>, from: f32, to: f32| {
+            h.drag_at(pos2(295.0, from));
+            h.run();
+            h.hover_at(pos2(295.0, to));
+            h.run();
+            h.drop_at(pos2(295.0, to));
+            h.run();
+        };
+        // the live thumb sits at the bottom
+        drag(&mut h, 190.0, 0.0);
+        let (history, offset) = h.state().0.scrollback();
+        assert!(history > 400);
+        assert_eq!(offset, history, "dragged to the first line");
+        drag(&mut h, 10.0, 199.0);
+        assert_eq!(h.state().0.scrollback().1, 0, "dragged back to live");
+        drag(&mut h, 100.0, 100.0);
+        let (history, offset) = h.state().0.scrollback();
+        assert!((offset as f32 / history as f32 - 0.5).abs() < 0.05, "track press jumps");
     }
 
     #[test]
