@@ -1,6 +1,7 @@
 import { approvalFor, freshSessions, permissionDetails, type Session, type Sessions } from './sessions';
 import { advanceReveal, type Rect } from './island';
 import { sessionBoardLayout } from './board-layout';
+import { pointerDisplay } from './display';
 import { shellTokens, type ShellKind } from './shell';
 
 declare const ObjC: any;
@@ -349,14 +350,6 @@ export function createSessionBoard(writeAction: (action: object) => void) {
     if (index >= 0) panel.makeFirstResponder(rows[index % rowsPerPage]);
   }
   const selectDefault = () => select(snapshot.sessions.find(session => session.state === 'waiting') || snapshot.sessions[0]);
-  const pointerDisplay = () => {
-    const pointer = $.NSEvent.mouseLocation, displays = $.NSScreen.screens;
-    for (let i = 0; i < Number(displays.count); i++) {
-      const candidate = displays.objectAtIndex(i);
-      if ($.NSMouseInRect(pointer, candidate.frame, false)) return candidate;
-    }
-    return $.NSScreen.mainScreen;
-  };
   const api = {
     // The window can open before the first sessions arrive.
     update(value: Sessions) {

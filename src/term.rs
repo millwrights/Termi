@@ -23,6 +23,7 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, Rgb};
 use egui::{Color32, FontId, Key, Modifiers, Painter, Pos2, Rect, Stroke, Vec2, vec2};
 
 use crate::agent::{self, Agent, State};
+use crate::run;
 
 #[derive(Clone)]
 pub struct Listener {
@@ -63,6 +64,17 @@ pub struct Tab {
     size: WindowSize,
     held_view: Option<HeldView>,
     settling: Option<Settling>,
+    /// Set when this tab runs one command instead of a shell.
+    run: Option<Run>,
+}
+
+struct Run {
+    launched: Instant,
+    /// When the shell's start-up files were done.
+    started: Option<Instant>,
+    status: Option<std::process::ExitStatus>,
+    printed: bool,
+    finished: bool,
 }
 
 /// No practical limit: the library indexes lines with an i32. Memory grows with output;
@@ -77,9 +89,24 @@ pub struct Cell {
 impl Tab {
     /// `shell`: a program to run as a login shell; empty = the user's login shell.
     pub fn spawn(id: u64, cwd: PathBuf, shell: &str, ctx: &egui::Context) -> std::io::Result<Tab> {
+        let shell = (!shell.is_empty()).then(|| tty::Shell::new(shell.into(), vec!["-l".into()]));
+        Tab::open(id, cwd, shell, (80, 24), None, ctx)
+    }
+
+    /// Runs `command` with the user's aliases and PATH. The tab outlives it, read only.
+    pub fn run(id: u64, command: &str, cwd: PathBuf, shell: &str, size: (u16, u16), ctx: &egui::Context) -> std::io::Result<Tab> {
+        let shell = if shell.is_empty() { std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into()) } else { shell.into() };
+        let args = ["-l", "-i", "-c", &run::script(command)].map(String::from).to_vec();
+        let state = Run { launched: Instant::now(), started: None, status: None, printed: false, finished: false };
+        let mut tab = Tab::open(id, cwd, Some(tty::Shell::new(shell, args)), size, Some(state), ctx)?;
+        tab.name = Some(run::label(command));
+        Ok(tab)
+    }
+
+    fn open(id: u64, cwd: PathBuf, shell: Option<tty::Shell>, (cols, lines): (u16, u16), run: Option<Run>, ctx: &egui::Context) -> std::io::Result<Tab> {
         let size = WindowSize {
-            num_lines: 24,
-            num_cols: 80,
+            num_lines: lines,
+            num_cols: cols,
             cell_width: 8,
             cell_height: 16,
         };
@@ -97,9 +124,9 @@ impl Tab {
             ),
         ]);
         let opts = tty::Options {
-            shell: (!shell.is_empty()).then(|| tty::Shell::new(shell.into(), vec!["-l".into()])),
+            shell,
             working_directory: Some(cwd.clone()),
-            drain_on_exit: false,
+            drain_on_exit: run.is_some(),
             env,
         };
         let pty = tty::new(&opts, size, id)?;
@@ -116,7 +143,7 @@ impl Tab {
             &dims,
             listener.clone(),
         )));
-        let ev_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
+        let ev_loop = EventLoop::new(term.clone(), listener, pty, run.is_some(), false)?;
         let loop_tx = ev_loop.channel();
         ev_loop.spawn();
 
@@ -130,6 +157,7 @@ impl Tab {
             size,
             held_view: None,
             settling: None,
+            run,
             cwd,
             title: String::new(),
             title_pgid: 0,
@@ -151,12 +179,18 @@ impl Tab {
 
     /// Typed input: straight to the PTY, snap back to the live screen.
     pub fn paste_raw(&self, text: &str) {
+        if self.finished() {
+            return;
+        }
         self.write(text.as_bytes());
         self.term.lock().scroll_display(Scroll::Bottom);
     }
 
     /// Text as the program wants to receive a paste (bracketed if it asked for it).
     pub fn paste(&self, text: &str) {
+        if self.finished() {
+            return;
+        }
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         self.write(if bracketed {
@@ -223,6 +257,9 @@ impl Tab {
         self.settle();
         while let Ok(ev) = self.events.try_recv() {
             match ev {
+                Event::Title(t) if t == run::STARTED => {
+                    self.run.iter_mut().for_each(|run| run.started = Some(Instant::now()));
+                }
                 Event::Title(t) => {
                     self.title = t;
                     self.title_pgid = unsafe { libc::tcgetpgrp(self.fd) };
@@ -235,14 +272,69 @@ impl Tab {
                     self.write(fmt(c));
                 }
                 Event::TextAreaSizeRequest(fmt) => self.write(fmt(self.size)),
+                // Exit follows once the last output has been read.
+                Event::ChildExit(status) if self.run.is_some() => {
+                    self.run.iter_mut().for_each(|run| run.status = Some(status));
+                }
+                Event::Exit if self.run.is_some() => self.finish(),
                 Event::ChildExit(_) | Event::Exit => self.exited = true,
                 _ => {}
             }
         }
     }
 
+    /// The command ended: leave its output on the normal screen, with how it ended below.
+    fn finish(&mut self) {
+        let printed = self.printed();
+        let Some(run) = self.run.as_mut().filter(|run| !run.finished) else { return };
+        (run.printed, run.finished) = (printed, true);
+        let status = run.status.unwrap_or_default();
+        let mut term = self.term.lock();
+        let show = |term: &mut Term<Listener>, text: &str| {
+            alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new()
+                .advance(term, text.as_bytes())
+        };
+        // Full screen, mouse, paste and scroll modes off; cursor hidden.
+        show(&mut term, "\x1b[?1049l\x1b[?1000;1002;1003;1006;2004;25l\x1b[r\x1b[0m");
+        let row = text_end(&term) + 1;
+        let gap = if printed { "\r\n" } else { "" };
+        show(&mut term, &format!("\x1b[{row};1H{gap}\x1b[2m{}\x1b[0m", run::footer(status)));
+        drop(term);
+        // Its process and terminal are gone; their ids may be reused.
+        self.cmd.clear();
+        self.agent = None;
+        self.held_agent = None;
+        self.state = State::Idle;
+    }
+
+    pub fn is_run(&self) -> bool {
+        self.run.is_some()
+    }
+
+    pub fn finished(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| run.finished)
+    }
+
+    /// Text on the screen or above it, or a full-screen program.
+    fn printed(&self) -> bool {
+        let term = self.term.lock();
+        term.mode().contains(TermMode::ALT_SCREEN)
+            || term.grid().history_size() > 0
+            || term.grid().display_iter().any(|c| c.c != ' ')
+    }
+
+    pub fn fate(&self) -> run::Fate {
+        let Some(run) = &self.run else { return run::Fate::Show };
+        let printed = if run.finished { run.printed } else { self.printed() };
+        let ok = run.finished.then(|| run.status.unwrap_or_default().success());
+        run::fate(run.launched.elapsed(), run.started.map(|t| t.elapsed()), printed, ok)
+    }
+
     /// Foreground process, cwd, agent + its state. Called ~1/s.
     pub fn poll(&mut self) {
+        if self.finished() {
+            return;
+        }
         self.fg = unsafe { libc::tcgetpgrp(self.fd) };
         let fg = if self.fg > 0 {
             self.fg as u32

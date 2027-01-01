@@ -7,6 +7,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::keys::{Action, Keymap, event_match};
 
+/// What the user asked for in a companion window.
+#[derive(Debug, PartialEq)]
+pub enum Request {
+    /// Go to this tab.
+    Focus(u64),
+    /// Run this shell command.
+    Run(String),
+}
+
 pub struct Companion {
     child: Option<Child>,
     /// False when it only hosts the agents window, because the companion is off in settings.
@@ -16,6 +25,7 @@ pub struct Companion {
     agents_presses: u64,
     /// The system-wide shortcut, which opens on the display with the pointer.
     anywhere_presses: u64,
+    run_presses: u64,
     awake_presses: u64,
     commands: String,
     tasks: String,
@@ -44,6 +54,7 @@ impl Companion {
             directory,
             agents_presses: 0,
             anywhere_presses: 0,
+            run_presses: 0,
             awake_presses: 0,
             commands: String::new(),
             tasks: String::new(),
@@ -89,10 +100,12 @@ impl Companion {
 
     pub fn toggle_agents_anywhere(&mut self) { self.anywhere_presses += 1; }
 
+    pub fn toggle_command_bar(&mut self) { self.run_presses += 1; }
+
     pub fn toggle_awake(&mut self) { self.awake_presses += 1; }
 
     pub fn publish_commands(&mut self, keys: &Keymap) {
-        let wire = commands_wire([self.agents_presses, self.anywhere_presses, self.awake_presses], keys);
+        let wire = commands_wire([self.agents_presses, self.anywhere_presses, self.run_presses, self.awake_presses], keys);
         if wire != self.commands && self.write_atomic("commands", &wire).is_ok() { self.commands = wire; }
     }
 
@@ -137,18 +150,19 @@ impl Companion {
     }
 
     /// Consume once, then recheck the foreground process and exact live screen before typing.
-    pub fn take_action(&mut self, tabs: &mut [crate::term::Tab]) -> Option<u64> {
+    pub fn take_action(&mut self, tabs: &mut [crate::term::Tab]) -> Option<Request> {
         let path = self.directory.join("action");
         let text = std::fs::read_to_string(&path).ok()?;
         std::fs::remove_file(path).ok()?;
         let action: serde_json::Value = serde_json::from_str(&text).ok()?;
+        if let Some(command) = run_request(&action) { return Some(Request::Run(command)); }
         let result = self.apply_action(&action, tabs);
         if action["kind"] == "respond" {
             let _ = self.write_atomic("action-result", &serde_json::json!({
                 "token":action["token"], "sent":result.is_some()
             }).to_string());
         }
-        result.flatten()
+        result.flatten().map(Request::Focus)
     }
 
     fn apply_action(&mut self, action: &serde_json::Value, tabs: &mut [crate::term::Tab]) -> Option<Option<u64>> {
@@ -194,15 +208,20 @@ impl Companion {
 }
 
 /// Bindings go along because the focused agents window must recognise its own shortcut.
-fn commands_wire([agents, anywhere, awake]: [u64; 3], keys: &Keymap) -> String {
+fn commands_wire([agents, anywhere, run, awake]: [u64; 4], keys: &Keymap) -> String {
     let bindings = |action| -> Vec<_> {
         keys.bindings(action).iter().map(|binding| {
             let (chars, mods) = event_match(binding);
             serde_json::json!({"chars":chars, "mods":mods})
         }).collect()
     };
-    serde_json::json!({"agents":agents, "anywhere":anywhere, "awake":awake,
+    serde_json::json!({"agents":agents, "anywhere":anywhere, "run":run, "awake":awake,
         "keys":{"agents":bindings(Action::ToggleAgents), "awake":bindings(Action::ToggleAwake)}}).to_string()
+}
+
+fn run_request(action: &serde_json::Value) -> Option<String> {
+    let command = action["command"].as_str().filter(|_| action["kind"] == "run")?.trim();
+    (!command.is_empty() && !command.contains('\0')).then(|| command.to_owned())
 }
 
 fn response_keys<'a>(action: &'a serde_json::Value, published: &serde_json::Value, live: &serde_json::Value) -> Option<&'a str> {
@@ -277,11 +296,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_run_action_with_a_command_runs() {
+        let run = |action| run_request(&action);
+        assert_eq!(run(serde_json::json!({"kind":"run", "command":" ls -la\n"})).as_deref(), Some("ls -la"));
+        for action in [serde_json::json!({"kind":"run", "command":"  "}), serde_json::json!({"kind":"run"}),
+            serde_json::json!({"kind":"focus", "id":"1", "command":"ls"}), serde_json::json!({"kind":"run", "command":"a\0b"})] {
+            assert_eq!(run(action), None);
+        }
+    }
+
+    #[test]
     fn commands_carry_counts_and_the_current_bindings() {
         let mut keys = Keymap::default();
         keys.load("shortcut.toggle_agents", "cmd+shift+a");
-        let wire: serde_json::Value = serde_json::from_str(&commands_wire([3, 2, 1], &keys)).unwrap();
-        assert_eq!(wire, serde_json::json!({"agents":3, "anywhere":2, "awake":1, "keys":{
+        let wire: serde_json::Value = serde_json::from_str(&commands_wire([3, 2, 4, 1], &keys)).unwrap();
+        assert_eq!(wire, serde_json::json!({"agents":3, "anywhere":2, "run":4, "awake":1, "keys":{
             "agents":[{"chars":["a","A"], "mods":(1 << 20) | (1 << 17)}],
             "awake":[{"chars":["k","K"], "mods":(1 << 20) | (1 << 17)}]}}));
     }

@@ -5,6 +5,7 @@ import { advanceReveal, agentStatusLayout, islandAnchor, islandGeometry, type Re
 import { activeTask, elapsedTask, parseTasks, reconcileTasks, type TaskClock, type TaskSnapshot } from './tasks';
 import { freshSessions, parseSessions, spokenUpdates, type Sessions } from './sessions';
 import { createSessionBoard } from './board';
+import { createCommandBar } from './bar';
 
 declare const ObjC: any;
 declare const $: any;
@@ -86,6 +87,7 @@ export function run(argv: string[]): void {
   };
   const sendAction = (action: object) => write(`${directory}/action`, JSON.stringify(action));
   const board = createSessionBoard(sendAction);
+  const bar = createCommandBar(sendAction);
   const boardAnchor = () => ({
     centre: Number(panel.frame.origin.x) + Number(panel.frame.size.width) / 2,
     top: Number(panel.frame.origin.y),
@@ -324,6 +326,7 @@ export function run(argv: string[]): void {
           commands = next;
           if (toggled(before.agents, next.agents)) board.toggle();
           if (toggled(before.anywhere, next.anywhere)) board.toggle(true);
+          if (toggled(before.run, next.run)) bar.toggle();
           if (toggled(before.awake, next.awake)) toggleAwake();
         }
       } catch (error) { console.log('termi companion command: ' + String(error)); }
@@ -416,6 +419,20 @@ export function run(argv: string[]): void {
         if (!handleShortcut(key(38, $.NSEventModifierFlagCommand, 'j'))) throw new Error('Focused board ignored its shortcut');
         board.tick(now + 160, true);
         if (board.smokeState().visible) throw new Error('Shortcut did not hide the board');
+        const readAction = () => JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(`${directory}/action`, $.NSUTF8StringEncoding, null)));
+        const answered = readAction();
+        bar.toggle();
+        bar.smokeType(`echo "a" -- 'b'`);
+        bar.snapshot(`${directory}/bar.png`);
+        if (!bar.handleEvent(key(36, 0, '\r')) || bar.isVisible()) throw new Error('Return did not close the command bar');
+        const run = readAction();
+        if (run.kind !== 'run' || run.command !== `echo "a" -- 'b'`) throw new Error('Command bar sent ' + JSON.stringify(run));
+        bar.toggle();
+        if (bar.smokeText() !== '') throw new Error('Command bar kept the last command');
+        bar.handleEvent(key(126));
+        if (bar.smokeText() !== run.command) throw new Error('Up did not recall the last command');
+        if (!bar.handleEvent(key(53)) || bar.isVisible()) throw new Error('Escape did not close the command bar');
+        sendAction(answered);
         write(`${directory}/sessions-smoke-test`, 'native selection, keyboard focus, approvals, stale guards, pagination, interruptible motion and Reduce Motion: passed');
         boardTested = true;
         stopped = true;
@@ -495,6 +512,7 @@ export function run(argv: string[]): void {
       }
       board.anchor({ centre: geometry.x + panelWidth / 2, top: geometry.y });
       const boardAnimating = board.tick(now, reduced);
+      bar.tick();
       const draw = `${windowFrame}:${reveal.value.toFixed(3)}:${Math.floor(now / 1000)}`;
       if (draw !== lastDraw) {
         if (hasLiquidGlass) material.cornerRadius = 14 + 14 * reveal.value;
@@ -581,23 +599,24 @@ export function run(argv: string[]): void {
         material.cacheDisplayInRectToBitmapImageRep(material.bounds, bitmap);
         bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary)
           .writeToFileAtomically(`${directory}/panel.png`, true);
-        write(`${directory}/state.json`, JSON.stringify({ awake, awakeRunning: Boolean(awakeTask?.isRunning), boardVisible: board.isVisible(), selected: board.smokeState().selected, companionVisible: Boolean(panel.isVisible), expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0 }));
+        write(`${directory}/state.json`, JSON.stringify({ awake, awakeRunning: Boolean(awakeTask?.isRunning), boardVisible: board.isVisible(), barVisible: bar.isVisible(), selected: board.smokeState().selected, companionVisible: Boolean(panel.isVisible), expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0 }));
         lastSnapshot = now;
       }
       // Reap completed child handles so long sessions do not retain every poll.
       for (let i = tasks.length - 1; i >= 0; i--) if (!tasks[i].isRunning) tasks.splice(i, 1);
       const animating = boardAnimating || reveal.value !== (expanded ? 1 : 0);
       // With nothing on screen, only shortcuts need noticing.
-      const rate = animating && !reduced ? 60 : companionShown || board.isVisible() ? 30 : 10;
+      const rate = animating && !reduced ? 60 : companionShown || board.isVisible() || bar.isVisible() ? 30 : 10;
       // NSEventMaskAny is UINT64_MAX, which JXA rounds past the integer limit.
       // Bits 0 through 40 cover AppKit's defined event types and remain exact in JavaScript.
       const event = app.nextEventMatchingMaskUntilDateInModeDequeue(2 ** 41 - 1,
         $.NSDate.dateWithTimeIntervalSinceNow(1 / rate), $.NSDefaultRunLoopMode, true);
-      if (event && !event.isNil() && !handleShortcut(event) && !board.handleEvent(event)) app.sendEvent(event);
+      if (event && !event.isNil() && !bar.handleEvent(event) && !handleShortcut(event) && !board.handleEvent(event)) app.sendEvent(event);
       app.updateWindows;
     }
   } finally {
     board.close();
+    bar.close();
     stop(awakeTask);
     tasks.forEach(stop);
     panel.orderOut(null);

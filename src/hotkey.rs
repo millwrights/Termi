@@ -1,4 +1,4 @@
-//! One system-wide shortcut, delivered while any app is active. Carbon hot keys need no permission,
+//! System-wide shortcuts, delivered while any app is active. Carbon hot keys need no permission,
 //! unlike key monitors.
 
 use std::cell::Cell;
@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use eframe::egui::{self, Key};
 
-use crate::keys::Binding;
+use crate::keys::{Action, Binding, Keymap};
 
 #[repr(C)]
 struct EventTypeSpec {
@@ -31,21 +31,33 @@ unsafe extern "C" {
     fn InstallEventHandler(target: Ref, handler: Handler, count: usize, types: *const EventTypeSpec, data: *mut c_void, out: *mut Ref) -> i32;
     fn RegisterEventHotKey(code: u32, modifiers: u32, id: EventHotKeyId, target: Ref, options: u32, out: *mut Ref) -> i32;
     fn UnregisterEventHotKey(hot_key: Ref) -> i32;
+    fn GetEventParameter(event: Ref, name: u32, kind: u32, actual_kind: *mut u32, size: usize, actual_size: *mut usize, out: *mut c_void) -> i32;
 }
 
 const KEYBOARD: u32 = u32::from_be_bytes(*b"keyb");
 const HOT_KEY_PRESSED: u32 = 5;
 
-static PRESSES: AtomicU64 = AtomicU64::new(0);
+const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+const HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
+
+/// The actions that work from any app. A hot key's id is its place here.
+pub const ACTIONS: [Action; 2] = [Action::AgentsAnywhere, Action::RunCommand];
+
+static PRESSES: [AtomicU64; ACTIONS.len()] = [const { AtomicU64::new(0) }; ACTIONS.len()];
 static CTX: OnceLock<egui::Context> = OnceLock::new();
 
 // Carbon registration is main-thread only.
 thread_local! {
-    static REGISTERED: Cell<Option<(Binding, Ref)>> = const { Cell::new(None) };
+    static REGISTERED: Cell<[Option<(Binding, Ref)>; ACTIONS.len()]> = const { Cell::new([None; ACTIONS.len()]) };
 }
 
-extern "C" fn pressed(_: Ref, _: Ref, _: *mut c_void) -> i32 {
-    PRESSES.fetch_add(1, Ordering::Relaxed);
+extern "C" fn pressed(_: Ref, event: Ref, _: *mut c_void) -> i32 {
+    let mut id = EventHotKeyId { signature: 0, id: u32::MAX };
+    let size = std::mem::size_of::<EventHotKeyId>();
+    unsafe { GetEventParameter(event, DIRECT_OBJECT, HOT_KEY_ID, std::ptr::null_mut(), size, std::ptr::null_mut(), (&raw mut id).cast()) };
+    if let Some(presses) = PRESSES.get(id.id as usize) {
+        presses.fetch_add(1, Ordering::Relaxed);
+    }
     if let Some(ctx) = CTX.get() {
         ctx.request_repaint();
     }
@@ -66,31 +78,38 @@ pub fn install(ctx: &egui::Context) {
 }
 
 /// Follows rebinding. A refused combination is reported once, then left alone.
-pub fn sync(binding: Binding) {
+pub fn sync(keys: &Keymap) {
     if CTX.get().is_none() {
         return;
     }
     let before = REGISTERED.get();
-    if before.is_some_and(|(current, _)| current == binding) {
-        return;
+    let wanted = ACTIONS.map(|action| keys.primary(action));
+    let changed = |i: usize| before[i].is_none_or(|(current, _)| current != wanted[i]);
+    // All old ones go first, so two actions can trade combinations.
+    for (_, hot_key) in (0..ACTIONS.len()).filter(|&i| changed(i)).filter_map(|i| before[i]) {
+        if !hot_key.is_null() {
+            unsafe { UnregisterEventHotKey(hot_key) };
+        }
     }
-    if let Some((_, hot_key)) = before.filter(|(_, hot_key)| !hot_key.is_null()) {
-        unsafe { UnregisterEventHotKey(hot_key) };
-    }
+    REGISTERED.set(std::array::from_fn(|i| if changed(i) { Some((wanted[i], register(i, wanted[i]))) } else { before[i] }));
+}
+
+fn register(index: usize, binding: Binding) -> Ref {
     let mut hot_key = std::ptr::null_mut();
     if let Some((code, modifiers)) = carbon(&binding) {
-        let id = EventHotKeyId { signature: u32::from_be_bytes(*b"Trmi"), id: 1 };
+        let id = EventHotKeyId { signature: u32::from_be_bytes(*b"Trmi"), id: index as u32 };
         let status = unsafe { RegisterEventHotKey(code, modifiers, id, GetApplicationEventTarget(), 0, &mut hot_key) };
         if status != 0 {
             eprintln!("termi: {} is not available system-wide ({status})", binding.symbols());
         }
     }
-    REGISTERED.set(Some((binding, hot_key)));
+    hot_key
 }
 
-/// Presses since the last call.
-pub fn take() -> u64 {
-    PRESSES.swap(0, Ordering::Relaxed)
+/// Presses since the last call, one entry each.
+pub fn take() -> Vec<Action> {
+    let presses = |(action, count): (Action, &AtomicU64)| std::iter::repeat_n(action, count.swap(0, Ordering::Relaxed) as usize);
+    ACTIONS.into_iter().zip(&PRESSES).flat_map(presses).collect()
 }
 
 /// Virtual key code and Carbon modifiers. Codes name positions on a US keyboard, so letters
@@ -117,12 +136,12 @@ fn carbon(binding: &Binding) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::{Action, Keymap};
 
     #[test]
     fn carbon_codes_and_modifiers() {
         let default = Keymap::default().primary(Action::AgentsAnywhere);
         assert_eq!(carbon(&default), Some((0x26, 0x1900)), "⌃⌥⌘J");
+        assert_eq!(carbon(&Keymap::default().primary(Action::RunCommand)), Some((0x31, 0x1900)), "⌃⌥⌘Space");
         assert_eq!(carbon(&Binding::parse("cmd+shift+space").unwrap()), Some((0x31, 0x300)));
     }
 

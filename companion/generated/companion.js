@@ -65,13 +65,13 @@
   }
 
   // companion/commands.ts
-  var noCommands = { agents: 0, anywhere: 0, awake: 0, keys: { agents: [], awake: [] } };
+  var noCommands = { agents: 0, anywhere: 0, run: 0, awake: 0, keys: { agents: [], awake: [] } };
   var modifierMask = 1 << 17 | 1 << 18 | 1 << 19 | 1 << 20;
   function parseCommands(text) {
     const data = JSON.parse(text);
     const count = (value) => Number.isSafeInteger(value) && value >= 0;
     const bindings = (value) => Array.isArray(value) && value.every((binding) => binding && Array.isArray(binding.chars) && binding.chars.every((char) => typeof char === "string" && char.length > 0) && count(binding.mods));
-    if (!data || !count(data.agents) || !count(data.anywhere) || !count(data.awake) || !bindings(data.keys?.agents) || !bindings(data.keys?.awake)) {
+    if (!data || !count(data.agents) || !count(data.anywhere) || !count(data.run) || !count(data.awake) || !bindings(data.keys?.agents) || !bindings(data.keys?.awake)) {
       throw new Error("Invalid commands");
     }
     return data;
@@ -314,6 +314,17 @@
     const message = rect(padding + 2, height - padding - 28, width - padding * 2 - 160, 24);
     const focus = rect(width - padding - 144, height - padding - 32, 144, 32);
     return { width, height, rowsPerPage, header, subtitle, close, sessionRows, previous, next, page, request, info, preview, message, allow, deny, focus };
+  }
+
+  // companion/display.ts
+  function pointerDisplay() {
+    const pointer = $.NSEvent.mouseLocation, displays = $.NSScreen.screens;
+    for (let i = 0;i < Number(displays.count); i++) {
+      const candidate = displays.objectAtIndex(i);
+      if ($.NSMouseInRect(pointer, candidate.frame, false))
+        return candidate;
+    }
+    return $.NSScreen.mainScreen;
   }
 
   // companion/shell.ts
@@ -806,15 +817,6 @@ Open the session to continue your work.`;
         panel.makeFirstResponder(rows[index % rowsPerPage]);
     }
     const selectDefault = () => select(snapshot.sessions.find((session) => session.state === "waiting") || snapshot.sessions[0]);
-    const pointerDisplay = () => {
-      const pointer = $.NSEvent.mouseLocation, displays = $.NSScreen.screens;
-      for (let i = 0;i < Number(displays.count); i++) {
-        const candidate = displays.objectAtIndex(i);
-        if ($.NSMouseInRect(pointer, candidate.frame, false))
-          return candidate;
-      }
-      return $.NSScreen.mainScreen;
-    };
     const api = {
       update(value) {
         snapshot = value;
@@ -967,6 +969,187 @@ Open the session to continue your work.`;
     return api;
   }
 
+  // companion/history.ts
+  function createHistory(limit = 100) {
+    let entries = [];
+    let at = 0;
+    let draft = "";
+    return {
+      add(command) {
+        entries = [...entries.filter((entry) => entry !== command), command].slice(-limit);
+        at = entries.length;
+        draft = "";
+      },
+      move(step, current) {
+        if (at === entries.length)
+          draft = current;
+        at = Math.max(0, Math.min(entries.length, at + step));
+        return entries[at] ?? draft;
+      },
+      reset() {
+        at = entries.length;
+        draft = "";
+      }
+    };
+  }
+
+  // companion/bar.ts
+  function createCommandBar(writeAction) {
+    const width = 640, height = 56;
+    const history = createHistory();
+    let focused = false;
+    const white = (alpha) => $.NSColor.colorWithCalibratedWhiteAlpha(1, alpha);
+    const mono = (size) => $.NSFont.monospacedSystemFontOfSizeWeight(size, $.NSFontWeightRegular);
+    ObjC.registerSubclass({ name: "TermiCommandPanel", superclass: "NSPanel", methods: {
+      canBecomeKeyWindow: { types: ["bool", []], implementation() {
+        return true;
+      } }
+    } });
+    const panel = $.TermiCommandPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, width, height), $.NSWindowStyleMaskBorderless | $.NSWindowStyleMaskNonactivatingPanel, $.NSBackingStoreBuffered, false);
+    panel.title = "Termi command";
+    panel.backgroundColor = $.NSColor.clearColor;
+    panel.opaque = false;
+    panel.hasShadow = true;
+    panel.level = $.NSStatusWindowLevel;
+    panel.hidesOnDeactivate = false;
+    panel.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces | $.NSWindowCollectionBehaviorFullScreenAuxiliary;
+    ObjC.registerSubclass({ name: "TermiCommandSurface", superclass: "NSView", methods: {
+      "drawRect:": { implementation() {
+        const path = $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSInsetRect(this.bounds, 0.5, 0.5), 14, 14);
+        $.NSColor.colorWithCalibratedWhiteAlpha(0.07, 0.97).setFill;
+        path.fill;
+        white($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 0.8 : 0.22).setStroke;
+        path.stroke;
+      } }
+    } });
+    const surface = $.TermiCommandSurface.alloc.initWithFrame($.NSMakeRect(0, 0, width, height));
+    panel.contentView = surface;
+    const prompt = $.NSTextField.labelWithString("❯");
+    prompt.font = mono(18);
+    prompt.textColor = $.NSColor.colorWithCalibratedRedGreenBlueAlpha(0.44, 0.86, 0.65, 1);
+    prompt.frame = $.NSMakeRect(18, 16, 20, 24);
+    surface.addSubview(prompt);
+    const field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(42, 16, width - 60, 24));
+    field.font = mono(18);
+    field.textColor = white(0.95);
+    field.appearance = $.NSAppearance.appearanceNamed($.NSAppearanceNameDarkAqua);
+    field.bordered = false;
+    field.bezeled = false;
+    field.drawsBackground = false;
+    field.focusRingType = $.NSFocusRingTypeNone;
+    field.usesSingleLineMode = true;
+    field.cell.scrollable = true;
+    field.placeholderString = "run a shell command";
+    field.setAccessibilityLabel("Shell command");
+    surface.addSubview(field);
+    const text = () => String(ObjC.unwrap(field.stringValue) ?? "");
+    const put = (value) => {
+      field.stringValue = value;
+      const editor = field.currentEditor;
+      if (editor && !editor.isNil())
+        editor.selectedRange = $.NSMakeRange(Number($(value).length), 0);
+    };
+    const close = () => {
+      focused = false;
+      panel.orderOut(null);
+    };
+    const show = () => {
+      const area = pointerDisplay().visibleFrame;
+      panel.setFrameOrigin($.NSMakePoint(Number(area.origin.x) + (Number(area.size.width) - width) / 2, Number(area.origin.y) + Number(area.size.height) * 0.7));
+      history.reset();
+      field.stringValue = "";
+      panel.makeKeyAndOrderFront(null);
+      panel.makeFirstResponder(field);
+      const editor = panel.fieldEditorForObject(true, field);
+      editor.automaticQuoteSubstitutionEnabled = false;
+      editor.automaticDashSubstitutionEnabled = false;
+      editor.automaticTextReplacementEnabled = false;
+      editor.automaticSpellingCorrectionEnabled = false;
+    };
+    const submit = () => {
+      const command = text().trim();
+      if (command) {
+        try {
+          writeAction({ kind: "run", command });
+        } catch (error) {
+          console.log("termi command: " + String(error));
+          return;
+        }
+        history.add(command);
+      }
+      close();
+    };
+    const isVisible = () => Boolean(panel.isVisible);
+    return {
+      toggle() {
+        if (isVisible())
+          close();
+        else
+          show();
+      },
+      close,
+      isVisible,
+      tick() {
+        if (!isVisible())
+          return;
+        const key = Boolean(panel.isKeyWindow);
+        if (focused && !key)
+          close();
+        else
+          focused = key;
+      },
+      handleEvent(event) {
+        const window = Number(event.windowNumber);
+        if (!isVisible() || window !== Number(panel.windowNumber) && !(window === 0 && panel.isKeyWindow) || Number(event.type) !== Number($.NSEventTypeKeyDown))
+          return false;
+        const editor = field.currentEditor;
+        if (editor && !editor.isNil() && editor.hasMarkedText)
+          return false;
+        const key = Number(event.keyCode);
+        const modifiers = Number(event.modifierFlags) & (Number($.NSEventModifierFlagCommand) | Number($.NSEventModifierFlagShift) | Number($.NSEventModifierFlagControl) | Number($.NSEventModifierFlagOption));
+        if (key === 53) {
+          close();
+          return true;
+        }
+        if (modifiers === 0 && [36, 76].includes(key)) {
+          submit();
+          return true;
+        }
+        if (modifiers === 0 && [125, 126].includes(key)) {
+          put(history.move(key === 126 ? -1 : 1, text()));
+          return true;
+        }
+        if (modifiers !== Number($.NSEventModifierFlagCommand))
+          return false;
+        const char = ObjC.unwrap(event.charactersIgnoringModifiers);
+        if (char === "w")
+          close();
+        else if (!editor || editor.isNil())
+          return false;
+        else if (char === "v")
+          editor.pasteAsPlainText(null);
+        else if (char === "c")
+          editor.copy(null);
+        else if (char === "x")
+          editor.cut(null);
+        else if (char === "a")
+          editor.selectAll(null);
+        else
+          return false;
+        return true;
+      },
+      smokeType(value) {
+        put(value);
+      },
+      smokeText: text,
+      snapshot(path) {
+        const bitmap = surface.bitmapImageRepForCachingDisplayInRect(surface.bounds);
+        surface.cacheDisplayInRectToBitmapImageRep(surface.bounds, bitmap);
+        bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).writeToFileAtomically(path, true);
+      }
+    };
+  }
+
   // companion/native.ts
   function run(argv) {
     ObjC.import("AppKit");
@@ -1044,6 +1227,7 @@ Open the session to continue your work.`;
     };
     const sendAction = (action) => write(`${directory}/action`, JSON.stringify(action));
     const board = createSessionBoard(sendAction);
+    const bar = createCommandBar(sendAction);
     const boardAnchor = () => ({
       centre: Number(panel.frame.origin.x) + Number(panel.frame.size.width) / 2,
       top: Number(panel.frame.origin.y)
@@ -1321,6 +1505,8 @@ Open the session to continue your work.`;
               board.toggle();
             if (toggled(before.anywhere, next.anywhere))
               board.toggle(true);
+            if (toggled(before.run, next.run))
+              bar.toggle();
             if (toggled(before.awake, next.awake))
               toggleAwake();
           }
@@ -1444,6 +1630,25 @@ Open the session to continue your work.`;
           board.tick(now + 160, true);
           if (board.smokeState().visible)
             throw new Error("Shortcut did not hide the board");
+          const readAction = () => JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(`${directory}/action`, $.NSUTF8StringEncoding, null)));
+          const answered = readAction();
+          bar.toggle();
+          bar.smokeType(`echo "a" -- 'b'`);
+          bar.snapshot(`${directory}/bar.png`);
+          if (!bar.handleEvent(key(36, 0, "\r")) || bar.isVisible())
+            throw new Error("Return did not close the command bar");
+          const run2 = readAction();
+          if (run2.kind !== "run" || run2.command !== `echo "a" -- 'b'`)
+            throw new Error("Command bar sent " + JSON.stringify(run2));
+          bar.toggle();
+          if (bar.smokeText() !== "")
+            throw new Error("Command bar kept the last command");
+          bar.handleEvent(key(126));
+          if (bar.smokeText() !== run2.command)
+            throw new Error("Up did not recall the last command");
+          if (!bar.handleEvent(key(53)) || bar.isVisible())
+            throw new Error("Escape did not close the command bar");
+          sendAction(answered);
           write(`${directory}/sessions-smoke-test`, "native selection, keyboard focus, approvals, stale guards, pagination, interruptible motion and Reduce Motion: passed");
           boardTested = true;
           stopped = true;
@@ -1535,6 +1740,7 @@ Open the session to continue your work.`;
         }
         board.anchor({ centre: geometry.x + panelWidth / 2, top: geometry.y });
         const boardAnimating = board.tick(now, reduced);
+        bar.tick();
         const draw = `${windowFrame}:${reveal.value.toFixed(3)}:${Math.floor(now / 1000)}`;
         if (draw !== lastDraw) {
           if (hasLiquidGlass)
@@ -1627,21 +1833,22 @@ Open the session to continue your work.`;
           const bitmap = material.bitmapImageRepForCachingDisplayInRect(material.bounds);
           material.cacheDisplayInRectToBitmapImageRep(material.bounds, bitmap);
           bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).writeToFileAtomically(`${directory}/panel.png`, true);
-          write(`${directory}/state.json`, JSON.stringify({ awake, awakeRunning: Boolean(awakeTask?.isRunning), boardVisible: board.isVisible(), selected: board.smokeState().selected, companionVisible: Boolean(panel.isVisible), expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0 }));
+          write(`${directory}/state.json`, JSON.stringify({ awake, awakeRunning: Boolean(awakeTask?.isRunning), boardVisible: board.isVisible(), barVisible: bar.isVisible(), selected: board.smokeState().selected, companionVisible: Boolean(panel.isVisible), expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0 }));
           lastSnapshot = now;
         }
         for (let i = tasks.length - 1;i >= 0; i--)
           if (!tasks[i].isRunning)
             tasks.splice(i, 1);
         const animating = boardAnimating || reveal.value !== (expanded ? 1 : 0);
-        const rate = animating && !reduced ? 60 : companionShown || board.isVisible() ? 30 : 10;
+        const rate = animating && !reduced ? 60 : companionShown || board.isVisible() || bar.isVisible() ? 30 : 10;
         const event = app.nextEventMatchingMaskUntilDateInModeDequeue(2 ** 41 - 1, $.NSDate.dateWithTimeIntervalSinceNow(1 / rate), $.NSDefaultRunLoopMode, true);
-        if (event && !event.isNil() && !handleShortcut(event) && !board.handleEvent(event))
+        if (event && !event.isNil() && !bar.handleEvent(event) && !handleShortcut(event) && !board.handleEvent(event))
           app.sendEvent(event);
         app.updateWindows;
       }
     } finally {
       board.close();
+      bar.close();
       stop(awakeTask);
       tasks.forEach(stop);
       panel.orderOut(null);

@@ -18,6 +18,7 @@ mod menu;
 #[cfg(target_os = "macos")]
 mod notifications;
 mod nvim;
+mod run;
 mod session;
 mod settings;
 mod split;
@@ -75,6 +76,12 @@ struct App {
     screens: Vec<Layout>,
     /// Tab ids of enlarged panes, at most one per screen. Each hides the rest of its screen.
     zoomed: Vec<u64>,
+    /// Commands from the command bar with nothing to show yet.
+    runs: Vec<run::Pending>,
+    /// When the command bar was last called; its answer is looked for often for a while.
+    bar_called: Option<Instant>,
+    /// Columns and rows of a pane that fills the window.
+    full_size: (u16, u16),
     next_id: u64,
     board: board::Board,
     tree: tree::Tree,
@@ -130,6 +137,9 @@ impl App {
             active: 0,
             screens: Vec::new(),
             zoomed: Vec::new(),
+            runs: Vec::new(),
+            bar_called: None,
+            full_size: (80, 24),
             next_id: 1,
             board: session::load_board(),
             tree: Default::default(),
@@ -267,13 +277,16 @@ impl App {
         }
     }
 
+    /// Command tabs are left out: they cannot be picked up again.
     fn snapshot(&self) -> session::Snapshot {
+        let kept = |id: u64| self.tabs.iter().any(|t| t.id == id && !t.is_run());
         session::Snapshot {
             active: self.tabs.get(self.active).map(|t| t.id).unwrap_or(0),
             tree: self.show_tree,
             tabs: self
                 .tabs
                 .iter()
+                .filter(|t| !t.is_run())
                 .map(|t| session::SavedTab {
                     id: t.id,
                     cwd: t.cwd.clone(),
@@ -284,12 +297,12 @@ impl App {
                         .or_else(|| t.held_agent.clone()),
                 })
                 .collect(),
-            screens: self.screens.clone(),
+            screens: self.screens.iter().filter_map(|l| l.clone().retain(&kept)).collect(),
         }
     }
 
     fn persist_session(&mut self) {
-        if self.settings.resume.is_none() || self.tabs.is_empty() {
+        if self.settings.resume.is_none() || self.tabs.iter().all(Tab::is_run) {
             return;
         }
         let mut text = session::serialize(&self.snapshot());
@@ -408,8 +421,7 @@ impl App {
         }
     }
 
-    /// Shows the tab picked in the agents window, closing whatever covers it. Unsaved edits stay open.
-    #[cfg(target_os = "macos")]
+    /// Shows a tab picked or opened outside Termi, closing whatever covers it. Unsaved edits stay open.
     fn open_session(&mut self, ctx: &egui::Context, id: u64) {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else { return };
         self.active = index;
@@ -421,6 +433,43 @@ impl App {
             self.editor = None;
         }
         self.focus_active(ctx);
+    }
+
+    /// Starts a command from the command bar in the home folder, out of sight.
+    #[cfg(target_os = "macos")]
+    fn run_command(&mut self, ctx: &egui::Context, command: &str) {
+        let home = std::env::home_dir().unwrap_or_else(|| "/".into());
+        match Tab::run(self.next_id, command, home, &self.settings.shell, self.full_size, ctx) {
+            Ok(tab) => {
+                self.next_id += 1;
+                self.runs.push(run::Pending { tab, front: front_app() });
+            }
+            Err(e) => {
+                eprintln!("termi: failed to run command: {e}");
+                settings::notify(&run::label(command), "could not start");
+            }
+        }
+    }
+
+    /// Gives a tab to each command that has something to show. True when Termi should come forward:
+    /// not when the command, or the user, went to another app meanwhile.
+    fn show_runs(&mut self, ctx: &egui::Context, front: i32) -> bool {
+        let mut forward = false;
+        for mut pending in std::mem::take(&mut self.runs) {
+            pending.tab.pump(ctx);
+            match pending.tab.fate() {
+                run::Fate::Wait => self.runs.push(pending),
+                run::Fate::Forget => {}
+                run::Fate::Show => {
+                    let id = pending.tab.id;
+                    forward |= front == pending.front || front == std::process::id() as i32;
+                    self.screens.push(Layout::Leaf(id));
+                    self.tabs.push(pending.tab);
+                    self.open_session(ctx, id);
+                }
+            }
+        }
+        forward
     }
 
     /// The agents window opens whether or not the companion is on. Keep awake needs the companion:
@@ -439,6 +488,7 @@ impl App {
             match action {
                 Action::ToggleAwake => companion.toggle_awake(),
                 Action::AgentsAnywhere => companion.toggle_agents_anywhere(),
+                Action::RunCommand => companion.toggle_command_bar(),
                 _ => companion.toggle_agents(),
             }
             companion.publish_commands(&self.settings.keys);
@@ -741,6 +791,17 @@ fn set_traffic_lights(opacity: f32) {
     }
 }
 
+/// Process id of the app in front, 0 if unknown.
+#[cfg(target_os = "macos")]
+fn front_app() -> i32 {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    unsafe {
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let app: Option<Retained<AnyObject>> = msg_send![&workspace, frontmostApplication];
+        app.map_or(0, |app| msg_send![&app, processIdentifier])
+    }
+}
+
 /// Unlike `ViewportCommand::Focus`, also works while Termi is hidden or minimised.
 #[cfg(target_os = "macos")]
 fn bring_forward() {
@@ -851,9 +912,12 @@ impl eframe::App for App {
         }
         #[cfg(target_os = "macos")]
         {
-            hotkey::sync(self.settings.keys.primary(Action::AgentsAnywhere));
-            for _ in 0..hotkey::take() {
-                self.toggle_companion(Action::AgentsAnywhere);
+            hotkey::sync(&self.settings.keys);
+            for action in hotkey::take() {
+                self.toggle_companion(action);
+                if action == Action::RunCommand {
+                    self.bar_called = Some(Instant::now());
+                }
             }
             if self.companion.as_ref().is_some_and(|companion| companion.shown != self.settings.companion) {
                 self.companion = None;
@@ -861,12 +925,10 @@ impl eframe::App for App {
             if self.settings.companion && self.companion.is_none() && !cfg!(test) {
                 self.companion = Some(companion::Companion::start(true));
             }
-            let mut opened = None;
+            let mut request = None;
             if let Some(companion) = self.companion.as_mut() {
                 let tasks: Vec<_> = self.tabs.iter().filter(|t| t.agent.is_some()).map(|t| (t.id,t.state)).collect();
-                if let Some(id) = companion.take_action(&mut self.tabs) {
-                    opened = Some(id);
-                }
+                request = companion.take_action(&mut self.tabs);
                 companion.publish_commands(&self.settings.keys);
                 companion.publish_tasks(self.tabs.get(self.active).map(|t| t.id), &tasks);
                 companion.publish_sessions(&self.tabs, self.settings.speech);
@@ -886,9 +948,22 @@ impl eframe::App for App {
                     companion.publish_avatar(&wire);
                 }
             }
-            if let Some(id) = opened {
-                self.open_session(ctx, id);
+            match request {
+                Some(companion::Request::Focus(id)) => {
+                    self.open_session(ctx, id);
+                    bring_forward();
+                }
+                Some(companion::Request::Run(command)) => {
+                    self.bar_called = None;
+                    self.run_command(ctx, &command);
+                }
+                None => {}
+            }
+            if !self.runs.is_empty() && self.show_runs(ctx, front_app()) {
                 bring_forward();
+            }
+            if !self.runs.is_empty() || self.bar_called.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+                ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
         if ctx.input(|i| i.viewport().visible()) == Some(false) {
@@ -1164,6 +1239,7 @@ impl eframe::App for App {
             let area = ui.available_rect_before_wrap();
             let active = self.tabs[self.active].id;
             let si = self.screens.iter().position(|l| l.contains(active));
+            self.full_size = term::grid_size(area.size() - vec2(4.0 + SCROLL_GUTTER, 4.0), &cell);
             let screen = self.visible_screen();
             let snap = (cell.w, cell.h);
             let panes = screen.rects(area, snap);
@@ -2328,6 +2404,9 @@ mod tests {
             active: 0,
             screens: Vec::new(),
             zoomed: Vec::new(),
+            runs: Vec::new(),
+            bar_called: None,
+            full_size: (80, 24),
             next_id: 1,
             board,
             tree: Default::default(),
@@ -2394,6 +2473,42 @@ mod tests {
         app.screens[0] = Layout::Leaf(a);
         app.settle_zoom();
         assert!(app.zoomed.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_gets_its_tab_and_stays_out_of_the_saved_session() {
+        let ctx = egui::Context::default();
+        let mut app = bare_app(Default::default());
+        app.settings.shell = "/bin/sh".into();
+        app.new_tab(&ctx, std::env::temp_dir(), None);
+        app.settings_open = Some(0);
+        let settle = |app: &mut App, front: i32| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut forward = false;
+            while !app.runs.is_empty() && Instant::now() < deadline {
+                forward |= app.show_runs(&ctx, front);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            forward
+        };
+        app.run_command(&ctx, "true");
+        let front = app.runs[0].front;
+        assert!(!settle(&mut app, front));
+        assert_eq!((app.tabs.len(), app.settings_open), (1, Some(0)), "silent: nothing changes");
+
+        app.run_command(&ctx, "echo hi");
+        assert!(settle(&mut app, front));
+        assert_eq!((app.tabs.len(), app.active, app.settings_open), (2, 1, None));
+        assert_eq!(app.tabs[1].label(), "echo hi");
+        assert_eq!(app.visible_screen(), Layout::Leaf(app.tabs[1].id));
+
+        app.run_command(&ctx, "echo opening browser");
+        assert!(!settle(&mut app, front + 1), "another app came forward");
+        assert_eq!(app.tabs.len(), 3);
+
+        let saved = app.snapshot();
+        assert_eq!((saved.tabs.len(), saved.screens.len()), (1, 1));
     }
 
     #[cfg(target_os = "macos")]
@@ -2959,7 +3074,7 @@ mod tests {
         let _theme = term::THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         term::set_theme("xterm");
         let app = App {
-            tabs: Vec::new(), active: 0, screens: Vec::new(), zoomed: Vec::new(), next_id: 1, board: Default::default(),
+            tabs: Vec::new(), active: 0, screens: Vec::new(), zoomed: Vec::new(), runs: Vec::new(), bar_called: None, full_size: (80, 24), next_id: 1, board: Default::default(),
             tree: Default::default(), show_tree: false, tree_focus: false, editor: None,
             settings: settings::Settings { crt: true, glass: "off".into(), glass_opacity: 1.0, resume: Some(true), ..Default::default() },
             settings_open: Some(5), settings_on_shortcuts: false, shortcut_view: Default::default(), font_picker: None, renaming: None, pane_drag: None, lights: None,

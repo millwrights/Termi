@@ -30,6 +30,7 @@ Agent notifications use Termi's name and icon. macOS asks for permission when Te
 | ⌘1…⌘9 | jump to tab (the top bar shows them) |
 | ⌘J | show / hide agent sessions |
 | ⌃⌥⌘J | show / hide agent sessions from any app, on the monitor with the pointer |
+| ⌃⌥⌘Space | run a shell command from any app |
 | ⇧⌘K | keep awake on / off |
 | ⌘B | file tree. Click a file to open it (in nvim when installed, see below), drag it onto the terminal to insert `@path` |
 | ⌘C / ⌘V | copy selection / paste |
@@ -52,6 +53,17 @@ A pane with output above the screen shows a scroll bar at its right edge. Drag i
 Every session keeps all of its output. It lives in memory, about 3.3 MB per 1,000 lines at 120 columns. Closing the tab frees it, as does `printf '\e[3J'`. Scrollback is not restored after a restart.
 
 Full-screen programs keep their own history, so they have no scroll bar. The wheel goes to the program when it asks for the mouse, as Claude Code's fullscreen view does. Otherwise it sends arrow keys, as in `less`.
+
+### Running a command from any app
+
+⌃⌥⌘Space opens a one-line bar on the monitor with the pointer. Type a shell command and press ↵. It runs in your home folder with your shell's aliases, functions and PATH. ↑↓ recalls commands run since Termi started. Esc, the shortcut again or a click elsewhere closes the bar.
+
+- A command that prints nothing and succeeds opens no tab. If your own `jira 101` opens a page, you only get the browser.
+- Output opens a new tab. So does a failure, or a command still running silently after two seconds.
+- Termi comes forward with that tab, unless another app came to the front meanwhile, such as a browser the command opened.
+- While the command runs, its tab takes keys for it: a password, an answer, ⌃C. Once it ends, the tab shows how it ended and is read only. ⌘W closes it. Quitting Termi or closing the tab stops a running command.
+
+Termi must be running. Command tabs are not reopened after a restart. Change the shortcut in the shortcuts settings.
 
 ### Companion and keep awake
 
