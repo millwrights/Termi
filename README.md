@@ -91,6 +91,7 @@ Launch Termi, open your shell and run an agent you already use. The [user guide]
 | --- | --- |
 | `⌘T` / `⌘W` | Open or close a tab |
 | `⌘D` / `⌘⇧D` | Split right / split down |
+| `⌘⇧P` | Enlarge the active pane / restore the split |
 | `⌘1`–`⌘9` | Jump to a tab |
 | `⌘J` | Show or hide agent sessions |
 | `⌃⌥⌘J` | Same, from any app and on any monitor |

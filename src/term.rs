@@ -61,6 +61,8 @@ pub struct Tab {
     pub done: bool,
     pub exited: bool,
     size: WindowSize,
+    held_view: Option<HeldView>,
+    settling: Option<Settling>,
 }
 
 /// No practical limit: the library indexes lines with an i32. Memory grows with output;
@@ -126,6 +128,8 @@ impl Tab {
             pid,
             fd,
             size,
+            held_view: None,
+            settling: None,
             cwd,
             title: String::new(),
             title_pgid: 0,
@@ -163,8 +167,11 @@ impl Tab {
         self.term.lock().scroll_display(Scroll::Bottom);
     }
 
+    /// A shell at its prompt takes two steps, see `Settling`. Until the second, new sizes wait.
     pub fn resize(&mut self, cols: u16, lines: u16, cell: &Cell) {
-        if (cols, lines) == (self.size.num_cols, self.size.num_lines) || cols == 0 || lines == 0 {
+        self.settle();
+        let from = (self.size.num_cols, self.size.num_lines);
+        if self.settling.is_some() || (cols, lines) == from || cols == 0 || lines == 0 {
             return;
         }
         self.size = WindowSize {
@@ -173,14 +180,47 @@ impl Tab {
             cell_width: cell.w as u16,
             cell_height: cell.h as u16,
         };
-        self.term
-            .lock()
-            .resize(TermSize::new(cols as usize, lines as usize));
+        let (from, to) = ((from.0 as usize, from.1 as usize), (cols as usize, lines as usize));
+        let prompt = to.0 != from.0 && self.at_prompt();
+        {
+            let mut t = self.term.lock();
+            let broken = if prompt && to.0 > from.0 { break_wraps(&mut t) } else { Vec::new() };
+            if !prompt || to.0 > from.0 {
+                self.held_view = resize_in_place(&mut t, self.held_view, to.0, to.1);
+            }
+            self.settling = prompt.then(|| Settling { since: Instant::now(), from, to, broken });
+        }
         let _ = self.loop_tx.send(Msg::Resize(self.size));
+    }
+
+    /// Time left until a resize at the prompt takes its second step.
+    pub fn settles_in(&self) -> Option<Duration> {
+        self.settling.as_ref().map(|s| SETTLE.saturating_sub(s.since.elapsed()))
+    }
+
+    fn settle(&mut self) {
+        if self.settles_in() != Some(Duration::ZERO) {
+            return;
+        }
+        let Some(s) = self.settling.take() else { return };
+        let mut t = self.term.lock();
+        if s.to.0 > s.from.0 {
+            self.held_view = resize_in_place(&mut t, self.held_view, s.from.0, s.from.1);
+            rejoin_wraps(&mut t, &s.broken);
+        }
+        self.held_view = resize_in_place(&mut t, self.held_view, s.to.0, s.to.1);
+    }
+
+    /// The foreground is the shell last polled, on the normal screen.
+    fn at_prompt(&self) -> bool {
+        is_shell(&self.cmd)
+            && unsafe { libc::tcgetpgrp(self.fd) } == self.fg
+            && !self.term.lock().mode().contains(TermMode::ALT_SCREEN)
     }
 
     /// Drain events coming from the PTY thread.
     pub fn pump(&mut self, ctx: &egui::Context) {
+        self.settle();
         while let Ok(ev) = self.events.try_recv() {
             match ev {
                 Event::Title(t) => {
@@ -435,6 +475,179 @@ fn to_point<T>(t: &Term<T>, p: Pos2, origin: Pos2, cell: &Cell) -> (Point, Side)
         Point::new(Line(row - t.grid().display_offset() as i32), Column(col)),
         side,
     )
+}
+
+/// Resize so that going back to the old size brings the old screen back. The library alone cuts lines
+/// below the cursor, drifts when long lines rewrap, and loses a scrolled-back view.
+/// A screen with blank rows below its text keeps its top line; a full one keeps its bottom line.
+/// Returns the scrolled-back view to pass to the next resize.
+fn resize_in_place<T: EventListener>(t: &mut Term<T>, held: Option<HeldView>, cols: usize, lines: usize) -> Option<HeldView> {
+    // Full-screen programs redraw themselves and have no history.
+    if t.mode().contains(TermMode::ALT_SCREEN) {
+        t.resize(TermSize::new(cols, lines));
+        return None;
+    }
+    let back = t.grid().display_offset() as i32;
+    let view = held
+        .filter(|held| held.at == place(t))
+        .map(|held| held.top)
+        .or_else(|| (back > 0).then(|| mark(t, -back)));
+    t.scroll_display(Scroll::Bottom);
+
+    let (old_cols, old_lines) = (t.columns(), t.screen_lines());
+    let full = |t: &Term<T>| text_end(t) + 1 == t.screen_lines() as i32;
+    if lines < old_lines {
+        let over = text_end(t) + 1 - lines as i32;
+        let cursor = t.grid().cursor.point.line.0;
+        push_up(t, over.clamp(0, cursor));
+        t.resize(TermSize::new(old_cols, lines));
+    } else if lines > old_lines {
+        let (full, history) = (full(t), t.grid().history_size());
+        t.resize(TermSize::new(old_cols, lines));
+        if !full {
+            push_up(t, (history - t.grid().history_size()) as i32);
+        }
+    }
+    if cols != old_cols {
+        let (full, top) = (full(t), mark(t, 0));
+        t.resize(TermSize::new(cols, lines));
+        let at = find(t, top);
+        if at > 0 && !full {
+            push_up(t, at);
+        } else if at < 0 {
+            // Growing takes rows from history; shrinking back drops the blank ones at the bottom.
+            let blank = lines as i32 - 1 - text_end(t);
+            t.resize(TermSize::new(cols, lines + blank.min(-at) as usize));
+            t.resize(TermSize::new(cols, lines));
+        }
+    }
+    view.map(|top| {
+        let at = find(t, top);
+        t.scroll_display(Scroll::Delta((-at).max(0)));
+        HeldView { top, at: place(t) }
+    })
+}
+
+/// The top row of a scrolled-back view. A bigger pane may not be able to start there, so it is kept
+/// for the way back, until output or scrolling changes the place.
+#[derive(Clone, Copy)]
+struct HeldView {
+    top: Mark,
+    at: (usize, usize, Point),
+}
+
+/// Scroll offset, history size and cursor.
+fn place<T>(t: &Term<T>) -> (usize, usize, Point) {
+    (t.grid().display_offset(), t.grid().history_size(), t.grid().cursor.point)
+}
+
+/// Told of a new width, a shell moves up the rows its prompt took at the old one, erases down and prints
+/// again. If the text has rewrapped by then, it erases output above a wrapped prompt or leaves part of it.
+/// So the rows hold still until it has printed: growing, screen rows stay broken at the old width and are
+/// rejoined after; shrinking, the grid follows after.
+struct Settling {
+    since: Instant,
+    from: (usize, usize),
+    to: (usize, usize),
+    broken: Vec<BrokenWrap>,
+}
+
+/// How long a shell gets to print its prompt again.
+const SETTLE: Duration = Duration::from_millis(100);
+
+/// A row split from the next: its place from the top of history, and both texts.
+struct BrokenWrap {
+    row: usize,
+    text: [String; 2],
+}
+
+fn row_text<T>(t: &Term<T>, line: i32) -> String {
+    (0..t.columns()).map(|c| t.grid()[Line(line)][Column(c)].c).collect()
+}
+
+fn break_wraps<T>(t: &mut Term<T>) -> Vec<BrokenWrap> {
+    let (history, last) = (t.grid().history_size(), t.last_column());
+    (0..t.screen_lines() as i32 - 1)
+        .filter_map(|l| {
+            wraps(t, l).then(|| {
+                t.grid_mut()[Line(l)][last].flags.remove(Flags::WRAPLINE);
+                BrokenWrap { row: history + l as usize, text: [row_text(t, l), row_text(t, l + 1)] }
+            })
+        })
+        .collect()
+}
+
+/// At the width they were broken at. Rows the shell printed over stay as it left them.
+fn rejoin_wraps<T>(t: &mut Term<T>, broken: &[BrokenWrap]) {
+    let (history, last) = (t.grid().history_size() as i32, t.last_column());
+    for b in broken {
+        let line = b.row as i32 - history;
+        let held = line >= t.topmost_line().0
+            && line < t.bottommost_line().0
+            && row_text(t, line) == b.text[0]
+            && row_text(t, line + 1) == b.text[1];
+        if held {
+            t.grid_mut()[Line(line)][last].flags.insert(Flags::WRAPLINE);
+        }
+    }
+}
+
+/// An interactive shell: no script or command among its arguments.
+fn is_shell(cmd: &str) -> bool {
+    let mut words = cmd.split_whitespace();
+    let name = words.next().unwrap_or("").rsplit('/').next().unwrap_or("").trim_start_matches('-');
+    ["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "nu"].contains(&name)
+        && words.all(|w| w.starts_with('-') && w != "-c")
+}
+
+/// Last row holding text or the cursor.
+fn text_end<T>(t: &Term<T>) -> i32 {
+    let cursor = t.grid().cursor.point.line.0;
+    (cursor..t.screen_lines() as i32).rev().find(|&l| !t.grid()[Line(l)].is_clear()).unwrap_or(cursor)
+}
+
+/// Move `n` rows from the top of the screen into history.
+fn push_up<T>(t: &mut Term<T>, n: i32) {
+    if n <= 0 {
+        return;
+    }
+    let rows = Line(0)..Line(t.screen_lines() as i32);
+    let grid = t.grid_mut();
+    grid.scroll_up(&rows, n as usize);
+    grid.cursor.point.line = Line((grid.cursor.point.line.0 - n).max(0));
+    grid.saved_cursor.point.line = Line((grid.saved_cursor.point.line.0 - n).max(0));
+    t.selection = None;
+}
+
+/// A row's place in the text, independent of width: unwrapped lines up from the end, and cells into its own.
+#[derive(Clone, Copy)]
+struct Mark {
+    lines_up: usize,
+    cells: usize,
+}
+
+/// Does `line` continue on the next row?
+fn wraps<T>(t: &Term<T>, line: i32) -> bool {
+    line >= t.topmost_line().0 && t.grid()[Line(line)][t.last_column()].flags.contains(Flags::WRAPLINE)
+}
+
+fn mark<T>(t: &Term<T>, line: i32) -> Mark {
+    Mark {
+        lines_up: (line..text_end(t)).filter(|&l| !wraps(t, l)).count(),
+        cells: (1..).take_while(|n| wraps(t, line - n)).count() * t.columns(),
+    }
+}
+
+fn find<T>(t: &Term<T>, mark: Mark) -> i32 {
+    let top = t.topmost_line().0;
+    let mut line = text_end(t);
+    let mut left = mark.lines_up;
+    while line > top && (left > 0 || wraps(t, line - 1)) {
+        line -= 1;
+        left -= usize::from(!wraps(t, line));
+    }
+    let into = (0..(mark.cells / t.columns()) as i32).take_while(|n| wraps(t, line + n)).count();
+    line + into as i32
 }
 
 fn proc_cwd(pid: u32) -> Option<PathBuf> {
@@ -876,6 +1089,111 @@ mod tests {
         assert_eq!(term.grid().display_iter().next().unwrap().c, '0');
         parser.advance(&mut term, b"\x1b[3J");
         assert_eq!(term.grid().history_size(), 0);
+    }
+
+    /// Every row on screen, and the whole text with wrapped rows joined.
+    fn contents<T>(t: &Term<T>) -> (Vec<String>, String) {
+        let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        let row = |l: i32| {
+            let cells = (0..t.columns()).map(|c| &t.grid()[Line(l)][Column(c)]);
+            cells.filter(|c| !c.flags.intersects(spacer)).map(|c| c.c).collect::<String>()
+        };
+        let top = -(t.grid().display_offset() as i32);
+        let screen = (top..top + t.screen_lines() as i32).map(|l| row(l).trim_end().to_owned()).collect();
+        let text: String = (t.topmost_line().0..=t.bottommost_line().0)
+            .map(|l| if wraps(t, l) { row(l) } else { row(l).trim_end().to_owned() + "\n" })
+            .collect();
+        (screen, text.trim_end().to_owned())
+    }
+
+    fn filled(text: &str, cols: usize, lines: usize) -> Term<alacritty_terminal::event::VoidListener> {
+        let config = Config { scrolling_history: HISTORY, ..Config::default() };
+        let mut t = Term::new(config, &TermSize::new(cols, lines), alacritty_terminal::event::VoidListener);
+        alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new()
+            .advance(&mut t, text.as_bytes());
+        t
+    }
+
+    #[test]
+    fn enlarging_and_restoring_brings_the_screen_back() {
+        let line = |n: usize, len: usize| format!("{n}:{}\r\n", "abcdefghij".repeat(20)[..len].to_owned());
+        for lens in [vec![10], vec![5, 95, 30, 200, 39, 40, 38, 0], vec![150]] {
+            for n in [3, 10, 23, 200] {
+                let body: String = (0..n).map(|i| line(i, lens[i % lens.len()])).collect();
+                let screens = [
+                    (format!("{body}$ "), 0),
+                    (format!("{body}$ {}", "x".repeat(70)), 0),
+                    // a prompt box with status lines under the cursor, as Claude draws it
+                    (format!("{body}> in\r\n\r\none\r\ntwo\x1b[3A\x1b[5G"), 0),
+                    (format!("{body}\x1b[2J\x1b[H{}$ ", line(1, 95)), 0),
+                    (format!("{body}漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字\r\n$ "), 0),
+                    (format!("{body}$ "), 7),
+                    (format!("{body}$ "), 50),
+                ];
+                for (text, back) in screens {
+                    for (cols, lines) in [(81, 24), (40, 49), (81, 49), (200, 100), (41, 25)] {
+                        let mut t = filled(&text, 40, 24);
+                        t.scroll_display(Scroll::Delta(back));
+                        let before = (contents(&t), place(&t));
+                        let held = resize_in_place(&mut t, None, cols, lines);
+                        assert_eq!(contents(&t).1, before.0.1, "enlarged text");
+                        resize_in_place(&mut t, held, 40, 24);
+                        assert_eq!((contents(&t), place(&t)), before, "{n} lines of {lens:?}, back {back}, via {cols}x{lines}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn output_while_enlarged_survives_the_way_back() {
+        let mut t = filled(&"word ".repeat(100), 40, 24);
+        t.scroll_display(Scroll::Delta(5));
+        let held = resize_in_place(&mut t, None, 90, 50);
+        let more: String = (0..60).map(|i| format!("\r\nnew {i} {}", "y".repeat(70))).collect();
+        alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new()
+            .advance(&mut t, more.as_bytes());
+        let text = contents(&t).1;
+        resize_in_place(&mut t, held, 40, 24);
+        let (screen, after) = contents(&t);
+        assert_eq!(after, text);
+        assert!(screen[22].starts_with("new 59"), "stays on the live screen: {screen:?}");
+    }
+
+    #[test]
+    fn a_shell_redrawing_a_wrapped_prompt_keeps_the_output_above() {
+        let print = |t: &mut Term<_>, s: &str| {
+            alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new()
+                .advance(t, s.as_bytes())
+        };
+        let output: String = (0..30).map(|i| format!("{i}:{}\r\n", "o".repeat(95))).collect();
+        let prompt = format!("/{}\r\n$ {}", "p".repeat(60), "x".repeat(70));
+        // up the rows it took at the old width, erase down, print
+        let redraw = |rows: usize| format!("\x1b[{}A\r\x1b[J{prompt}", rows - 1);
+        let mut t = filled(&(output + &prompt), 40, 24);
+        let before = (contents(&t), place(&t));
+
+        let broken = break_wraps(&mut t);
+        resize_in_place(&mut t, None, 81, 49);
+        print(&mut t, &redraw(4));
+        resize_in_place(&mut t, None, 40, 24);
+        rejoin_wraps(&mut t, &broken);
+        resize_in_place(&mut t, None, 81, 49);
+        assert_eq!(contents(&t).1, before.0.1, "enlarged");
+
+        print(&mut t, &redraw(2));
+        resize_in_place(&mut t, None, 40, 24);
+        assert_eq!((contents(&t), place(&t)), before, "restored");
+    }
+
+    #[test]
+    fn only_interactive_shells_count_as_a_prompt() {
+        for cmd in ["-zsh", "/bin/zsh -l", "bash", "zsh -f", "/opt/homebrew/bin/fish"] {
+            assert!(is_shell(cmd), "{cmd}");
+        }
+        for cmd in ["", "zsh build.sh", "bash -c make", "node cli.js", "claude", "ssh host"] {
+            assert!(!is_shell(cmd), "{cmd}");
+        }
     }
 
     #[test]

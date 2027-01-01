@@ -73,6 +73,8 @@ struct App {
     active: usize,
     /// One per screen; ⌘n shows the screen holding tab n.
     screens: Vec<Layout>,
+    /// Tab ids of enlarged panes, at most one per screen. Each hides the rest of its screen.
+    zoomed: Vec<u64>,
     next_id: u64,
     board: board::Board,
     tree: tree::Tree,
@@ -127,6 +129,7 @@ impl App {
             tabs: Vec::new(),
             active: 0,
             screens: Vec::new(),
+            zoomed: Vec::new(),
             next_id: 1,
             board: session::load_board(),
             tree: Default::default(),
@@ -362,6 +365,42 @@ impl App {
         true
     }
 
+    /// Enlarges the active pane over its screen, or puts it back. Only where panes are on show.
+    fn toggle_zoom(&mut self, ctx: &egui::Context) {
+        if self.board.shown || self.editor.is_some() || self.settings_open.is_some() {
+            return;
+        }
+        let id = self.tabs[self.active].id;
+        if self.zoomed.contains(&id) {
+            self.zoomed.retain(|z| *z != id);
+        } else {
+            self.zoomed.push(id);
+        }
+        self.settle_zoom();
+        self.focus_active(ctx);
+    }
+
+    /// Going to another pane of the same screen restores it, as does losing the last split.
+    fn settle_zoom(&mut self) {
+        let Some(active) = self.tabs.get(self.active).map(|t| t.id) else { return };
+        let screens = &self.screens;
+        self.zoomed.retain(|&id| {
+            screens
+                .iter()
+                .any(|l| *l != Layout::Leaf(id) && l.contains(id) && (id == active || !l.contains(active)))
+        });
+    }
+
+    /// What the window shows: the active pane's screen, or that pane alone while it is enlarged.
+    fn visible_screen(&self) -> Layout {
+        let active = self.tabs[self.active].id;
+        self.screens
+            .iter()
+            .find(|l| l.contains(active) && !self.zoomed.contains(&active))
+            .cloned()
+            .unwrap_or(Layout::Leaf(active))
+    }
+
     fn focus_active(&mut self, ctx: &egui::Context) {
         if let Some(tab) = self.tabs.get(self.active) {
             self.board.reveal = Some(tab.id);
@@ -451,6 +490,9 @@ impl App {
         if let Some(split) = split {
             let cwd = self.tabs[self.active].cwd.clone();
             self.new_tab(ctx, cwd, split);
+        }
+        if self.settings.keys.take(ctx, Action::ZoomPane) {
+            self.toggle_zoom(ctx);
         }
         if self.settings.keys.take(ctx, Action::CloseTab) {
             let next = focus_after_close(self.tabs.len(), self.active);
@@ -932,6 +974,7 @@ impl eframe::App for App {
             .into_iter()
             .filter_map(|l| l.retain(&|id| alive.contains(&id)))
             .collect();
+        self.settle_zoom();
         let cell = self.cell(&ctx);
         let font = self.fonts().regular;
         let tab_font = FontId::new(tab_title_size(font.size), FontFamily::Name("tab".into()));
@@ -968,8 +1011,9 @@ impl eframe::App for App {
                     Some(buf) if i == self.active => format!("{buf}█"),
                     _ => tab.label(),
                 };
+                let zoom = if self.zoomed.contains(&tab.id) { "[+] " } else { "" };
                 Chip {
-                    label: format!("⌘{} {glyph}{name}", i + 1),
+                    label: format!("⌘{} {zoom}{glyph}{name}", i + 1),
                     active: i == self.active,
                     agent: tab.agent,
                     state: tab.state,
@@ -1120,7 +1164,7 @@ impl eframe::App for App {
             let area = ui.available_rect_before_wrap();
             let active = self.tabs[self.active].id;
             let si = self.screens.iter().position(|l| l.contains(active));
-            let screen = si.map_or(Layout::Leaf(active), |si| self.screens[si].clone());
+            let screen = self.visible_screen();
             let snap = (cell.w, cell.h);
             let panes = screen.rects(area, snap);
             let ids: Vec<egui::Id> = panes.iter().map(|&(id, _)| pane_id(id)).collect();
@@ -1580,6 +1624,9 @@ impl App {
         // The scroll bar has its own gutter on the right, so it never covers text.
         let (cols, rows) = term::grid_size(logical_size - vec2(pad + SCROLL_GUTTER, pad), cell);
         tab.resize(cols, rows, cell);
+        if let Some(left) = tab.settles_in() {
+            ctx.request_repaint_after(left);
+        }
         let cell = &Cell { w: cell.w * scale, h: cell.h * scale };
         let (bar, bar_hovered) = scroll_bar(ui, tab, rect, rows as usize, scale);
 
@@ -2280,6 +2327,7 @@ mod tests {
             tabs: Vec::new(),
             active: 0,
             screens: Vec::new(),
+            zoomed: Vec::new(),
             next_id: 1,
             board,
             tree: Default::default(),
@@ -2302,6 +2350,50 @@ mod tests {
             welcome: 0,
             session_saved: String::new(),
         }
+    }
+
+    #[test]
+    fn enlarged_pane_fills_its_screen_until_restored() {
+        let ctx = egui::Context::default();
+        let mut app = bare_app(Default::default());
+        let [a, b, c] = [u64::MAX - 21, u64::MAX - 22, u64::MAX - 23];
+        for id in [a, b, c] {
+            app.tabs.push(Tab::spawn(id, std::env::temp_dir(), "/bin/sh", &ctx).unwrap());
+        }
+        let split = Layout::Leaf(a).split(a, b, true, false);
+        app.screens = vec![split.clone(), Layout::Leaf(c)];
+        app.toggle_zoom(&ctx);
+        assert_eq!(app.visible_screen(), Layout::Leaf(a));
+        app.toggle_zoom(&ctx);
+        assert_eq!(app.visible_screen(), split);
+
+        // another screen leaves it enlarged, and a lone pane has nothing to enlarge over
+        app.toggle_zoom(&ctx);
+        app.active = 2;
+        app.toggle_zoom(&ctx);
+        assert_eq!(app.zoomed, [a]);
+        app.active = 0;
+        app.settle_zoom();
+        assert_eq!(app.visible_screen(), Layout::Leaf(a));
+
+        // the other pane of the same screen restores the split
+        app.active = 1;
+        app.settle_zoom();
+        assert_eq!(app.visible_screen(), split);
+        app.active = 0;
+        assert_eq!(app.visible_screen(), split);
+
+        // nothing changes behind the board
+        app.board.shown = true;
+        app.toggle_zoom(&ctx);
+        assert!(app.zoomed.is_empty());
+        app.board.shown = false;
+
+        // closing the other pane leaves nothing to restore
+        app.toggle_zoom(&ctx);
+        app.screens[0] = Layout::Leaf(a);
+        app.settle_zoom();
+        assert!(app.zoomed.is_empty());
     }
 
     #[cfg(target_os = "macos")]
@@ -2867,7 +2959,7 @@ mod tests {
         let _theme = term::THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         term::set_theme("xterm");
         let app = App {
-            tabs: Vec::new(), active: 0, screens: Vec::new(), next_id: 1, board: Default::default(),
+            tabs: Vec::new(), active: 0, screens: Vec::new(), zoomed: Vec::new(), next_id: 1, board: Default::default(),
             tree: Default::default(), show_tree: false, tree_focus: false, editor: None,
             settings: settings::Settings { crt: true, glass: "off".into(), glass_opacity: 1.0, resume: Some(true), ..Default::default() },
             settings_open: Some(5), settings_on_shortcuts: false, shortcut_view: Default::default(), font_picker: None, renaming: None, pane_drag: None, lights: None,

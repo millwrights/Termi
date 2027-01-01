@@ -12,6 +12,8 @@ pub enum Action {
     RenameTab,
     SplitRight,
     SplitDown,
+    /// The active pane fills the screen, or goes back to its split.
+    ZoomPane,
     ToggleTree,
     ToggleBoard,
     ToggleAgents,
@@ -27,12 +29,13 @@ pub enum Action {
     SendNotes,
 }
 
-pub const ACTIONS: [Action; 17] = [
+pub const ACTIONS: [Action; 18] = [
     Action::NewTab,
     Action::CloseTab,
     Action::RenameTab,
     Action::SplitRight,
     Action::SplitDown,
+    Action::ZoomPane,
     Action::ToggleTree,
     Action::ToggleBoard,
     Action::ToggleAgents,
@@ -55,6 +58,7 @@ impl Action {
             Action::RenameTab => "rename_tab",
             Action::SplitRight => "split_right",
             Action::SplitDown => "split_down",
+            Action::ZoomPane => "zoom_pane",
             Action::ToggleTree => "toggle_tree",
             Action::ToggleBoard => "toggle_board",
             Action::ToggleAgents => "toggle_agents",
@@ -77,6 +81,7 @@ impl Action {
             Action::RenameTab => "rename tab",
             Action::SplitRight => "split right",
             Action::SplitDown => "split down",
+            Action::ZoomPane => "enlarge / restore pane",
             Action::ToggleTree => "toggle file tree",
             Action::ToggleBoard => "toggle terminal board",
             Action::ToggleAgents => "toggle agent sessions",
@@ -102,6 +107,7 @@ impl Action {
             Action::RenameTab => vec![cmd(Key::R)],
             Action::SplitRight => vec![cmd(Key::D), cmd(Key::Backslash)],
             Action::SplitDown => vec![cmd_shift(Key::D), cmd_shift(Key::Backslash)],
+            Action::ZoomPane => vec![cmd_shift(Key::P)],
             Action::ToggleTree => vec![cmd(Key::B)],
             Action::ToggleBoard => vec![cmd(Key::G)],
             Action::ToggleAgents => vec![cmd(Key::J)],

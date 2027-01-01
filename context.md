@@ -16,7 +16,7 @@ Small repo: describe purpose, boundaries and validation here. Split only when in
 
 Completed changes retain durable rationale through ADRs. No automatic deletion.
 
-Companion session presentation and terminal-input limits: [ADR 0003](docs/adr/0003-glass-session-panel.md). Earlier rationale remains in [ADR 0002](docs/adr/0002-companion-session-actions.md). Music removal and companion shortcuts: [ADR 0006](docs/adr/0006-remove-music-add-companion-shortcuts.md). Agents window without the companion: [ADR 0007](docs/adr/0007-open-agents-window-without-companion.md). System-wide shortcut and hidden-window updates: [ADR 0008](docs/adr/0008-system-wide-agents-shortcut.md).
+Companion session presentation and terminal-input limits: [ADR 0003](docs/adr/0003-glass-session-panel.md). Earlier rationale remains in [ADR 0002](docs/adr/0002-companion-session-actions.md). Music removal and companion shortcuts: [ADR 0006](docs/adr/0006-remove-music-add-companion-shortcuts.md). Agents window without the companion: [ADR 0007](docs/adr/0007-open-agents-window-without-companion.md). System-wide shortcut and hidden-window updates: [ADR 0008](docs/adr/0008-system-wide-agents-shortcut.md). Restoring lines after a resize: [ADR 0009](docs/adr/0009-two-step-resize-at-the-prompt.md).
 
 Terminal board: [spec](docs/specs/terminal-board.md) and [shared session identity decision](docs/adr/0004-shared-terminal-sessions.md).
 
