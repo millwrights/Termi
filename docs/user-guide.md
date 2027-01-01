@@ -26,7 +26,7 @@ Agent notifications use Termi's name and icon. macOS asks for permission when Te
 | ⌘T / ⌘W | new / close tab |
 | ⌘D / ⌘⇧D | split right / split down (new shell beside or below the active pane) |
 | ⌘\ / ⌘⇧\ | split side by side / stacked (same as ⌘D / ⌘⇧D) |
-| ⌘⇧P | enlarge the active pane over its split / restore it |
+| ⌘⇧↵ | enlarge the active pane over its split / restore it |
 | ⌘1…⌘9 | jump to tab (the top bar shows them) |
 | ⌘J | show / hide agent sessions |
 | ⌃⌥⌘J | show / hide agent sessions from any app, on the monitor with the pointer |
@@ -40,7 +40,7 @@ Glass mode supports wave or still light. In settings, glass opacity ranges from 
 
 ### Enlarging a pane
 
-⌘⇧P makes the active pane fill the window area its split uses; the other panes keep running behind it. Its tab shows `[+]`. ⌘⇧P again brings the split back, with the text wrapped and placed as before. A scrolled-back pane returns to the same spot unless it printed or you scrolled meanwhile. Going to another pane of the same split, or splitting again, also restores it. Another tab outside the split leaves it enlarged. Full-screen programs redraw themselves. Termi starts with every pane restored.
+⌘⇧↵ makes the active pane fill the window area its split uses; the other panes keep running behind it. Its tab shows `[+]`. ⌘⇧↵ again brings the split back, with the text wrapped and placed as before. A scrolled-back pane returns to the same spot unless it printed or you scrolled meanwhile. Going to another pane of the same split, or splitting again, also restores it. Another tab outside the split leaves it enlarged. Full-screen programs redraw themselves. Termi starts with every pane restored.
 
 ### Selecting and copying
 

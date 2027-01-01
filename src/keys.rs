@@ -112,7 +112,7 @@ impl Action {
             Action::RenameTab => vec![cmd(Key::R)],
             Action::SplitRight => vec![cmd(Key::D), cmd(Key::Backslash)],
             Action::SplitDown => vec![cmd_shift(Key::D), cmd_shift(Key::Backslash)],
-            Action::ZoomPane => vec![cmd_shift(Key::P)],
+            Action::ZoomPane => vec![cmd_shift(Key::Enter)],
             Action::ToggleTree => vec![cmd(Key::B)],
             Action::ToggleBoard => vec![cmd(Key::G)],
             Action::ToggleAgents => vec![cmd(Key::J)],
